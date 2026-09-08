@@ -1,0 +1,72 @@
+name: 'Model retirement check'
+description: >-
+  Fail the build when an AI model this repo pins is already retired or shuts
+  down within N days. Dates read from provider lifecycle pages, each quoted
+  and linked.
+author: 'referencesource.org'
+
+branding:
+  icon: 'clock'
+  color: 'orange'
+
+inputs:
+  days:
+    description: >-
+      Fail when a pinned model retires within this many days. 60 is roughly a
+      sprint plus slack — long enough to schedule the swap, short enough that
+      the warning is not background noise.
+    required: false
+    default: '60'
+  models:
+    description: >-
+      Comma or newline separated model IDs to check. When set, the repo scan is
+      skipped entirely — use this when the models live somewhere the scan will
+      not look, or when you want the check to be exact.
+    required: false
+    default: ''
+  path:
+    description: 'Directory to scan.'
+    required: false
+    default: '.'
+  glob:
+    description: >-
+      Comma separated globs to scan instead of the defaults (source files and
+      config formats). Narrow this if the default scan finds model IDs in data
+      files rather than in pins.
+    required: false
+    default: ''
+  provider:
+    description: >-
+      Comma separated provider substrings, e.g. "OpenAI" or "Azure". One model
+      ID is often served by several operators on different schedules; without
+      this the check uses the soonest date any of them published, which is the
+      safe reading but not always yours.
+    required: false
+    default: ''
+  data-url:
+    description: 'Dataset URL. Override only to pin a mirror.'
+    required: false
+    default: 'https://referencesource.org/ai-model-deprecation-and-retirement/data.json'
+  on-error:
+    description: >-
+      What to do when the dataset cannot be fetched: "warn" (default) or
+      "fail". The default is warn on purpose — a flaky network is not a
+      retiring model, and a check that fails builds for unrelated reasons gets
+      deleted, which costs more than it saves.
+    required: false
+    default: 'warn'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Check pinned models against published retirement dates
+      shell: bash
+      run: >-
+        python3 "${{ github.action_path }}/check.py"
+        --days "${{ inputs.days }}"
+        --models "${{ inputs.models }}"
+        --path "${{ inputs.path }}"
+        --glob "${{ inputs.glob }}"
+        --provider "${{ inputs.provider }}"
+        --data-url "${{ inputs.data-url }}"
+        --on-error "${{ inputs.on-error }}"

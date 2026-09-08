@@ -1,0 +1,25 @@
+# Copy this into .github/workflows/ in your own repo.
+name: model retirement
+on:
+  pull_request:
+  schedule:
+    # Weekly, so a date that arrives between releases still finds you. A
+    # retirement is a calendar event, not a code change: a check that only
+    # runs on push will happily stay green until the day the model stops
+    # answering, which is the one day it is no use.
+    - cron: '0 9 * * 1'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: joelp22-maker/model-retirement-check@v1
+        with:
+          days: '60'
+          # Narrow to where you actually run, if you know:
+          # provider: 'OpenAI'
+          # Or skip the scan and be exact:
+          # models: |
+          #   gpt-4o
+          #   claude-sonnet-4-5

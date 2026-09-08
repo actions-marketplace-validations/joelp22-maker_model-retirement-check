@@ -1,0 +1,38 @@
+name: test
+on: [push, pull_request]
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 test_check.py
+
+  # Uses the action on itself. The repo pins no models, so the expected
+  # outcome is a pass — this proves the composite wiring and the live dataset
+  # fetch, which the unit tests deliberately stub out.
+  self:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          days: '60'
+          glob: 'examples/**'
+
+  # And the other direction: a fixture that IS pinned to a retired model must
+  # fail. A check that can only pass is not a check.
+  fails-when-it-should:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: run
+        continue-on-error: true
+        uses: ./
+        with:
+          models: 'gpt-4-0314'
+          days: '1'
+      - if: steps.run.outcome == 'success'
+        run: |
+          echo "::error::expected a failure for a retired model and got a pass"
+          exit 1
