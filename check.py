@@ -27,15 +27,26 @@ something breaks. `--provider` narrows it when you know where you run.
 **A date that has already passed is not a warning.** It is reported at the top
 as already retired, separately from the countdown, because the failure it
 describes is present tense.
+
+**Every operator spells its dates differently, and the dataset keeps the
+spelling.** That is deliberate — the value on our page is the value on theirs,
+so a reader can check it — and it means this has to read `2026-10-01`,
+`October 23, 2026`, `Jan 20, 2027`, `April 4th, 2026` and `04/14/25`. It also
+means three outcomes have to stay apart: a date, a date the provider hedged
+("Not sooner than September 1, 2027" is a floor, not a schedule, and must never
+fail a build), and a form this code cannot read — which is a defect here and is
+reported as one. See `read_date`.
 """
 
 import argparse
 import datetime
+import fnmatch
 import json
 import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DATA_URL = "https://referencesource.org/ai-model-deprecation-and-retirement/data.json"
@@ -67,25 +78,138 @@ def load_dataset(url, timeout=30):
         return json.loads(r.read().decode("utf-8"))
 
 
-def parse_date(s):
-    """A shutdown date as a date, or None when the source did not state one plainly.
+MONTHS = {}
+for _i, _name in enumerate(["january", "february", "march", "april", "may",
+                            "june", "july", "august", "september", "october",
+                            "november", "december"], 1):
+    MONTHS[_name] = _i
+    MONTHS[_name[:3]] = _i
+MONTHS["sept"] = 9
 
-    Providers publish hedged dates on purpose — Anthropic's "Not sooner than
-    September 1, 2027" is a promise about a floor, not a scheduled shutdown —
-    and a hedge must not become a build failure. Anything that is not exactly
-    one calendar date is skipped and reported separately.
+# Two spellings of a date carry their own field order and cannot be misread:
+# `2026-10-01`, and any month written as a word. Both are accepted from any
+# page, because there is no locale in which they mean something else.
+_ISO = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
+_NAMED = re.compile(
+    r"\b(" + "|".join(sorted(MONTHS, key=len, reverse=True)) +
+    r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b", re.I)
 
-    U+2010 and U+2011 are folded to a plain hyphen first: OpenAI's page prints
-    `2026-03-26` with a non-breaking hyphen so the date does not wrap, we
-    transcribe it as printed, and without this fold seven models are invisible.
+# `04/14/25` does not. It is April 14th to an American page and nothing at all
+# to a European one, and guessing wrong fails somebody's build on the wrong
+# day — so the order is not inferred per value, it is stated per page, and
+# only pages listed here have their numeric dates read at all. A page that
+# starts printing them and is not on this list is reported as unreadable,
+# loudly, rather than guessed.
+#
+# Both entries were established against the pages themselves on 2026-09-09,
+# not from the convenient accident that a day number happens to exceed 12:
+#
+#   console.groq.com — every deprecation table sits under a prose heading that
+#   states the same date in words. 35 of the 37 numeric dates on the page match
+#   their heading exactly under M/D/YY ("03/05/26" under "March 5, 2026",
+#   "10/02/25" under "October 2, 2025", "06/06/25" under "June 6, 2025"). The
+#   two that differ are the one section whose heading is an announcement date
+#   (October 18, 2024) above a table of October 28th shutdowns — a different
+#   day, still month-first.
+#
+#   docs.mistral.ai — no date is written in words anywhere on the page, but
+#   every row prints a deprecation date and a retirement date. Read M/D/Y, all
+#   43 rows are real calendar dates and no model retires before it is
+#   deprecated. Read D/M/Y, 42 of the 43 contain a month like 22 or 31.
+#
+# A two-digit year means 20YY. Groq is the only page that prints one.
+NUMERIC_DATE_ORDER = {
+    "console.groq.com": "MDY",
+    "docs.mistral.ai": "MDY",
+}
+_NUMERIC = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})\b")
+
+# What a shutdown_date turned out to be.
+DATED = "dated"            # one plain calendar date, and we read it
+HEDGED = "hedged"          # a date the provider qualified: not a commitment
+UNSTATED = "unstated"      # the provider says there is no date yet
+UNREADABLE = "unreadable"  # a form this code does not know. Our bug, not theirs
+
+
+def read_date(value, source=""):
+    """(date, status) for a published shutdown date. status is one of the four above.
+
+    The dataset transcribes each provider's own printed form on purpose — the
+    value on the page is what a reader can check — so this has to cope with
+    `2026-10-01`, `October 23, 2026`, `Jan 20, 2027`, `April 4th, 2026` and
+    `04/14/25`, which are the five spellings eleven lifecycle pages use between
+    them.
+
+    Two distinctions matter more than the parsing:
+
+    **A hedge is not a date and must never fail a build.** Anthropic's "Not
+    sooner than September 1, 2027" is a promise about a floor and Google's
+    "May 28, 2027 or later" is the same shape. Both are found here, and both
+    are refused: if anything with a letter or a digit in it survives outside
+    the date, the provider qualified the date and we do not get to drop the
+    qualifier. So is "No shutdown date announced", which is a provider saying
+    so plainly.
+
+    **A form we cannot read is not a hedge.** Treating the two as one thing is
+    the bug this function exists to fix: it reported "the provider hedged or
+    has not said" for 253 of 494 live records that carried a plain date,
+    which made an eight-operator checker into an Azure-and-half-of-OpenAI one
+    and did it silently. Anything unrecognised now comes back as UNREADABLE and
+    is printed as a defect here, so the next page that changes its format is
+    visible instead of quiet.
+
+    U+2010 and U+2011 fold to a plain hyphen first: OpenAI prints `2026-03-26`
+    with a non-breaking hyphen so the date does not wrap, we transcribe it as
+    printed, and without the fold seven models are invisible.
     """
-    s = str(s or "").strip().replace("\u2010", "-").replace("\u2011", "-")
-    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", s)
-    if not m:
-        return None
+    s = str(value or "").replace("\u2010", "-").replace("\u2011", "-").strip()
+    if not s:
+        return None, UNSTATED
+
+    order = NUMERIC_DATE_ORDER.get(_host(source))
+    for rx in (_ISO, _NAMED, _NUMERIC if order else None):
+        if rx is None:
+            continue
+        m = rx.search(s)
+        if not m:
+            continue
+        d = _to_date(m, rx, order)
+        if d is None:
+            continue
+        rest = s[:m.start()] + s[m.end():]
+        # Any surviving word or number is a qualifier we are not entitled to
+        # drop — "Not sooner than", "or later". Stray punctuation is not.
+        if any(c.isalnum() for c in rest):
+            return None, HEDGED
+        return d, DATED
+
+    # "No shutdown date announced" is the provider answering the question.
+    # `5/31/2026` from a page with no stated order is us failing to read it.
+    return None, UNSTATED if not any(c.isdigit() for c in s) else UNREADABLE
+
+
+def _host(url):
     try:
-        return datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return urllib.parse.urlparse(str(url or "")).netloc.lower()
     except ValueError:
+        return ""
+
+
+def _to_date(m, rx, order):
+    try:
+        if rx is _ISO:
+            y, mo, da = (int(g) for g in m.groups())
+        elif rx is _NAMED:
+            mo, da, y = MONTHS[m.group(1).lower()], int(m.group(2)), int(m.group(3))
+        else:
+            a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            mo, da = (a, b) if order == "MDY" else (b, a)
+            if y < 100:
+                y += 2000
+        return datetime.date(y, mo, da)
+    except (ValueError, KeyError):
+        # An impossible date is not a date. A page that starts printing 22/05
+        # where it printed 05/22 lands here and is reported, not guessed.
         return None
 
 
@@ -136,9 +260,40 @@ def find_pins(text, matcher):
     return set(matcher.findall(text)) if matcher else set()
 
 
+def _glob_hit(rel, fn, g):
+    """Does one `--glob` value select the file at `rel` (basename `fn`)?
+
+    Three cases, because `fnmatch` has no notion of a path separator and so
+    gets two of them wrong on its own.
+
+    `**/` means *zero or more* directories, which is why every entry in
+    `DEFAULT_GLOBS` is written `**/*.py`. `fnmatch` reads `**` as plain `*`
+    and still insists on the literal `/`, so `**/*.py` would miss `app.py` in
+    the repo root — the commonest file in the commonest repo. Strip the prefix
+    and test again to let the "zero" case through.
+
+    A glob naming a directory is a path and only the path test may answer for
+    it. This is the one that shipped broken: the previous code fell back to
+    `fnmatch(basename, g.split("/")[-1])`, and `examples/**` reduced to its
+    last segment is `**`, which matches every basename in the repo. The
+    narrowing was silently a no-op, so `--glob` scanned everything. That is
+    why this Action's own `self` CI job has failed on every push since
+    2026-09-08, reporting pins in `README.md` and `check.py` while asking for
+    `examples/**`.
+
+    A glob with no `/` at all keeps the basename fallback, and that is the
+    only thing the fallback was ever needed for: `--glob config.yaml` has no
+    wildcard, so the path test cannot reach `deploy/config.yaml`.
+    """
+    if g.startswith("**/"):
+        return fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(rel, g[3:])
+    if "/" in g:
+        return fnmatch.fnmatch(rel, g)
+    return fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(fn, g)
+
+
 def scan_repo(root, globs, names):
     """{model name: [file, ...]} for every name pinned somewhere under root."""
-    import fnmatch
     matcher = pin_matcher(names)
     hits = {}
     for dirpath, dirnames, filenames in os.walk(root):
@@ -148,8 +303,7 @@ def scan_repo(root, globs, names):
         for fn in filenames:
             path = os.path.join(dirpath, fn)
             rel = os.path.relpath(path, root)
-            if not any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(fn, g.split("/")[-1])
-                       for g in globs):
+            if not any(_glob_hit(rel, fn, g) for g in globs):
                 continue
             try:
                 if os.path.getsize(path) > MAX_BYTES:
@@ -180,7 +334,7 @@ def main(argv=None):
     ap.add_argument("--today", default="", help="override today's date (testing)")
     args = ap.parse_args(argv)
 
-    today = parse_date(args.today) or datetime.date.today()
+    today = read_date(args.today)[0] or datetime.date.today()
     providers = [p.strip() for p in args.provider.split(",") if p.strip()]
 
     try:
@@ -211,7 +365,7 @@ def main(argv=None):
         print("no pinned model IDs from the dataset found. Nothing to check.")
         return 0
 
-    retired, soon, later, undated, unknown = [], [], [], [], []
+    retired, soon, later, undated, unreadable, unknown = [], [], [], [], [], []
     for name in sorted(hits):
         recs = idx.get(name)
         if not recs:
@@ -219,9 +373,11 @@ def main(argv=None):
             continue
         dated = []
         for rec in recs:
-            d = parse_date(rec.get("shutdown_date"))
-            if d:
+            d, status = read_date(rec.get("shutdown_date"), rec.get("source"))
+            if status == DATED:
                 dated.append((d, rec))
+            elif status == UNREADABLE:
+                unreadable.append((name, rec))
             else:
                 undated.append((name, rec))
         if not dated:
@@ -248,10 +404,19 @@ def main(argv=None):
                 rec.get("provider") or "?"))
             print("      {0}".format(rec.get("url") or ""))
             if len(dated) > 1:
+                # Dedupe on the line we are about to print, not on the record.
+                # One operator can list the same ID as several dated version
+                # snapshots (Azure prints gpt-4o three times), and two of those
+                # can carry one date — which printed the same "also:" line
+                # twice. Seeded with the headline so a second record restating
+                # it does not come back as an "also".
+                seen = {(d, rec.get("provider") or "?")}
                 for dd, rr in sorted(dated, key=lambda x: x[0]):
-                    if rr is not rec:
+                    line = (dd, rr.get("provider") or "?")
+                    if rr is not rec and line not in seen:
+                        seen.add(line)
                         print("      also: {0} — {1}".format(
-                            dd.isoformat(), rr.get("provider") or "?"))
+                            dd.isoformat(), line[1]))
             print("      pinned in: {0}".format(", ".join(sorted(set(files))[:6])))
 
     if retired:
@@ -270,7 +435,23 @@ def main(argv=None):
         print("\nNo plain shutdown date published ({0}) — the provider hedged or "
               "has not said:".format(len(undated)))
         for name, rec in undated[:20]:
-            print("  {0:<34} {1!r}".format(name, rec.get("shutdown_date")))
+            print("  {0:<34} {1!r}  [{2}]".format(
+                name, rec.get("shutdown_date"), rec.get("provider") or "?"))
+    if unreadable:
+        # Deliberately not filed with the hedges. A hedge is the provider
+        # declining to commit; this is a date they published and this code
+        # could not read, which is a defect here — and the one that has to be
+        # noisy, because its symptom is otherwise an absence.
+        print("\nPublished dates this check could not read ({0}) — a bug in "
+              "model-retirement-check, not a provider hedge. Please report "
+              "these:".format(len(unreadable)))
+        for name, rec in unreadable[:20]:
+            print("  {0:<34} {1!r}  [{2}]  {3}".format(
+                name, rec.get("shutdown_date"), rec.get("provider") or "?",
+                rec.get("source") or ""))
+        print("::warning::model-retirement-check could not read {0} published "
+              "shutdown date(s); those models were not checked".format(
+                  len(unreadable)))
     if unknown:
         print("\nAsked about, not in the dataset ({0}): {1}".format(
             len(unknown), ", ".join(unknown[:20])))

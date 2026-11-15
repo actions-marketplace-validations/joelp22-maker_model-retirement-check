@@ -6,7 +6,9 @@ wrong answer silently. A build that fails on the wrong model is worse than one
 that never checks, because the second kind gets fixed.
 """
 
+import contextlib
 import datetime
+import io
 import json
 import os
 import shutil
@@ -45,6 +47,32 @@ RECORDS = [
     {"model_id": "twinned-model", "model_version": "",
      "provider": "Microsoft Azure / Foundry", "shutdown_date": "2026-12-01",
      "url": "https://example.invalid/h/"},
+    # ONE operator, one ID, three dated version snapshots, two of which carry
+    # the same date. This is the real shape of Azure's gpt-4o on 2026-09-09:
+    # it printed the identical "also:" line twice, which reads as a bug on the
+    # one feature that distinguishes this Action.
+    {"model_id": "doubled-model", "model_version": "2024-05-13",
+     "provider": "Microsoft Azure / Foundry", "shutdown_date": "2026-10-01",
+     "url": "https://example.invalid/i/"},
+    {"model_id": "doubled-model", "model_version": "2024-08-06",
+     "provider": "Microsoft Azure / Foundry", "shutdown_date": "2027-04-14",
+     "url": "https://example.invalid/j/"},
+    {"model_id": "doubled-model", "model_version": "2024-11-20",
+     "provider": "Microsoft Azure / Foundry", "shutdown_date": "2027-04-14",
+     "url": "https://example.invalid/k/"},
+    # A provider that prints a numeric date on a page with a stated order.
+    # Before the date repair this was reported as "the provider hedged", and
+    # the build passed. It is a plain shutdown date and must fail.
+    {"model_id": "groq-dated-model", "model_version": "",
+     "provider": "Groq", "shutdown_date": "10/02/25",
+     "source": "https://console.groq.com/docs/deprecations",
+     "url": "https://example.invalid/l/"},
+    # The same shape from a page with no stated order. Not a hedge, not a
+    # date: a form this code cannot read, which must be said out loud.
+    {"model_id": "mystery-format-model", "model_version": "",
+     "provider": "Someone New", "shutdown_date": "5/31/2026",
+     "source": "https://newprovider.invalid/deprecations",
+     "url": "https://example.invalid/m/"},
 ]
 TODAY = "2026-09-08"
 
@@ -54,26 +82,113 @@ def pins(text, records=None):
     return check.find_pins(text, check.pin_matcher(set(idx)))
 
 
-class TestParseDate(unittest.TestCase):
+GROQ = "https://console.groq.com/docs/deprecations"
+MISTRAL = "https://docs.mistral.ai/getting-started/models/models_overview/"
+
+
+class TestReadDate(unittest.TestCase):
+    """The five spellings eleven lifecycle pages actually use, and the hedges.
+
+    Counted against the live data.json on 2026-09-09: reading only YYYY-MM-DD
+    left 253 of 494 records reported as "the provider hedged or has not said"
+    when the provider had published a plain calendar date. Every case below is
+    a form taken from that data, not an invented one.
+    """
+
+    def date(self, value, source=""):
+        d, status = check.read_date(value, source)
+        self.assertEqual(status, check.DATED, repr(value))
+        return d
+
     def test_iso(self):
-        self.assertEqual(check.parse_date("2026-10-01"),
-                         datetime.date(2026, 10, 1))
+        self.assertEqual(self.date("2026-10-01"), datetime.date(2026, 10, 1))
 
     def test_non_breaking_hyphen_is_folded(self):
         # OpenAI prints the date with U+2011 so it does not wrap. Seven models
         # were invisible to the calendar for exactly this reason.
-        self.assertEqual(check.parse_date("2026\u201103\u201126"),
+        self.assertEqual(self.date("2026\u201103\u201126"),
                          datetime.date(2026, 3, 26))
-        self.assertEqual(check.parse_date("2026\u201003\u201026"),
+        self.assertEqual(self.date("2026\u201003\u201026"),
                          datetime.date(2026, 3, 26))
 
-    def test_hedged_date_is_not_a_date(self):
-        self.assertIsNone(check.parse_date("Not sooner than September 1, 2027"))
-        self.assertIsNone(check.parse_date(""))
-        self.assertIsNone(check.parse_date(None))
+    def test_month_written_as_a_word(self):
+        # Google, Anthropic, AWS Bedrock and half of OpenAI. No locale reads
+        # these two ways, so they are accepted from any page.
+        self.assertEqual(self.date("October 23, 2026"), datetime.date(2026, 10, 23))
+        self.assertEqual(self.date("Jan 20, 2027"), datetime.date(2027, 1, 20))
+        self.assertEqual(self.date("Dec 1, 2026"), datetime.date(2026, 12, 1))
 
-    def test_impossible_date_is_rejected(self):
-        self.assertIsNone(check.parse_date("2026-02-31"))
+    def test_ordinal_suffix(self):
+        # Cohere prints "April 4th, 2026" and nobody else does.
+        self.assertEqual(self.date("April 4th, 2026"), datetime.date(2026, 4, 4))
+
+    def test_groq_is_month_first_with_a_two_digit_year(self):
+        # Every numeric date on Groq's page sits under a prose heading spelling
+        # the same date out: "04/14/25" under "April 14, 2025".
+        self.assertEqual(self.date("04/14/25", GROQ), datetime.date(2025, 4, 14))
+
+    def test_groq_date_that_is_ambiguous_on_its_face(self):
+        # 1/6/25 could be either way round, so 14>12 reasoning cannot settle
+        # it. The page can: its heading and our own source_quote both read
+        # "January 6, 2025". This is the case a permissive parser gets wrong
+        # eleven months out, and it is the reason the order is stated per page.
+        self.assertEqual(self.date("1/6/25", GROQ), datetime.date(2025, 1, 6))
+        self.assertEqual(self.date("10/02/25", GROQ), datetime.date(2025, 10, 2))
+
+    def test_mistral_is_month_first_with_a_four_digit_year(self):
+        self.assertEqual(self.date("11/30/2025", MISTRAL),
+                         datetime.date(2025, 11, 30))
+        self.assertEqual(self.date("6/6/2025", MISTRAL), datetime.date(2025, 6, 6))
+
+    def hedged(self, value, source=""):
+        d, status = check.read_date(value, source)
+        self.assertIsNone(d)
+        self.assertEqual(status, check.HEDGED, repr(value))
+
+    def test_a_qualified_date_is_a_hedge_and_stays_unread(self):
+        # A floor is not a schedule and must never fail a build. The rule is
+        # that anything alphanumeric left over is a qualifier we do not get to
+        # drop — which covers both shapes without listing them.
+        self.hedged("Not sooner than September 1, 2027")
+        self.hedged("No sooner than May 20, 2028")
+        self.hedged("May 28, 2027 or later")
+        self.hedged("November 17, 2026 or later")
+
+    def unstated(self, value, source=""):
+        self.assertEqual(check.read_date(value, source),
+                         (None, check.UNSTATED))
+
+    def test_no_date_at_all(self):
+        self.unstated("")
+        self.unstated(None)
+        self.unstated("No shutdown date announced")
+        self.unstated("No retirement date announced")
+
+    def unreadable(self, value, source=""):
+        d, status = check.read_date(value, source)
+        self.assertIsNone(d)
+        self.assertEqual(status, check.UNREADABLE, repr(value))
+
+    def test_numeric_from_a_page_with_no_stated_order_is_never_guessed(self):
+        # THE bug, in one line. A form we cannot read is not a provider hedge,
+        # and reporting it as one is how 253 published dates went missing in
+        # silence. A new page printing slash dates gets read by nobody until
+        # somebody checks which way round they are.
+        self.unreadable("5/31/2026", "https://newprovider.invalid/x")
+        self.unreadable("04/14/25", "")
+
+    def test_a_page_that_changes_field_order_is_not_silently_swapped(self):
+        # If Mistral ever prints 22/05/2026, the stated rule makes it month 22,
+        # which is not a date. The right answer is to say so, not to notice it
+        # cannot be a month and quietly read it the other way — that is exactly
+        # the guess that fails a build on the wrong day.
+        self.unreadable("22/05/2026", MISTRAL)
+
+    def test_an_impossible_date_is_reported_not_dropped(self):
+        self.unreadable("2026-02-31")
+
+    def test_a_form_nobody_publishes(self):
+        self.unreadable("Q3 2026")
 
 
 class TestPinMatching(unittest.TestCase):
@@ -184,9 +299,56 @@ class TestEndToEnd(unittest.TestCase):
         self.write("app.py", 'MODEL = "twinned-model"\n')
         self.assertEqual(self.run_check("--path", self.repo, "--days", "365"), 1)
 
+    def capture(self, *extra):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.run_check(*extra)
+        return buf.getvalue()
+
+    def test_one_operator_repeating_a_date_prints_one_also_line(self):
+        out = self.capture("--models", "doubled-model", "--days", "60")
+        also = [l.strip() for l in out.splitlines() if "also:" in l]
+        self.assertEqual(also, ["also: 2027-04-14 — Microsoft Azure / Foundry"])
+
+    def test_two_operators_sharing_a_date_still_print_both(self):
+        # The dedupe must not eat this one: same date, different operators is
+        # a real disagreement and the reason the "also:" lines exist.
+        out = self.capture("--models", "twinned-model",
+                           "--today", "2027-01-01", "--days", "1")
+        also = [l.strip() for l in out.splitlines() if "also:" in l]
+        self.assertEqual(len(also), 1)
+        headline = [l for l in out.splitlines() if "twinned-model" in l][0]
+        other = "OpenAI" if "OpenAI" in also[0] else "Microsoft Azure / Foundry"
+        self.assertNotIn(other, headline)
+
     def test_two_operators_same_date_in_the_past(self):
         self.assertEqual(self.run_check("--models", "twinned-model",
                                         "--today", "2027-01-01", "--days", "1"), 1)
+
+    def test_a_numeric_date_fails_the_build(self):
+        # Groq's 10/02/25 is 2025-10-02, long past 2026-09-08. Against the
+        # code before this repair the same call returned 0 and printed the
+        # model under "the provider hedged or has not said".
+        self.assertEqual(self.run_check("--models", "groq-dated-model",
+                                        "--days", "1"), 1)
+        out = self.capture("--models", "groq-dated-model", "--days", "1")
+        self.assertIn("ALREADY RETIRED", out)
+        self.assertIn("2025-10-02", out)
+        self.assertNotIn("hedged or has not said", out)
+
+    def test_an_unreadable_date_is_reported_as_our_bug_not_their_hedge(self):
+        out = self.capture("--models", "mystery-format-model", "--days", "365")
+        self.assertIn("could not read", out)
+        self.assertIn("::warning::", out)
+        # It must not be filed with the hedges, which is where it used to go.
+        hedges = out.split("hedged or has not said")
+        self.assertNotIn("mystery-format-model", hedges[-1].split("could not read")[0])
+
+    def test_an_unreadable_date_does_not_fail_the_build(self):
+        # We cannot read it, so we do not know that anything is wrong. Failing
+        # here would teach people to delete the step.
+        self.assertEqual(self.run_check("--models", "mystery-format-model",
+                                        "--days", "365"), 0)
 
     def test_models_input_skips_the_scan(self):
         self.assertEqual(self.run_check("--models", "gpt-4o", "--days", "60"), 1)
@@ -200,6 +362,60 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(check.main(["--data-url", "file:///nope/nope.json",
                                      "--models", "gpt-4o",
                                      "--on-error", "fail"]), 1)
+
+
+class TestGlobNarrowing(unittest.TestCase):
+    """`--glob` is the escape hatch the docs offer for a false positive.
+
+    Nothing here was covered before 2026-10-12, which is how a glob naming a
+    directory came to scan the whole repo instead. The Action's own `self` CI
+    job passed `glob: examples/**` and then failed on model IDs in
+    `README.md` and `check.py`.
+    """
+
+    def test_a_directory_glob_excludes_a_file_outside_it(self):
+        self.assertTrue(check._glob_hit("examples/workflow.yml",
+                                        "workflow.yml", "examples/**"))
+        self.assertFalse(check._glob_hit("README.md", "README.md",
+                                         "examples/**"))
+        self.assertFalse(check._glob_hit("check.py", "check.py",
+                                         "examples/**"))
+
+    def test_a_directory_glob_with_an_extension_still_scopes(self):
+        self.assertTrue(check._glob_hit("src/foo.py", "foo.py", "src/*.py"))
+        self.assertFalse(check._glob_hit("other/foo.py", "foo.py", "src/*.py"))
+
+    def test_a_bare_pattern_still_reaches_into_subdirectories(self):
+        # fnmatch's * crosses /, so the path test alone already does this.
+        self.assertTrue(check._glob_hit("a/b/c.yml", "c.yml", "*.yml"))
+        self.assertFalse(check._glob_hit("README.md", "README.md", "*.yml"))
+
+    def test_a_bare_literal_filename_is_the_fallbacks_only_job(self):
+        # No wildcard, so the path test cannot reach it in a subdirectory.
+        # This is why the fallback exists and must not simply be deleted.
+        self.assertTrue(check._glob_hit("deploy/config.yaml", "config.yaml",
+                                        "config.yaml"))
+
+
+class TestScanRepoHonoursGlobs(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def write(self, rel, text):
+        path = os.path.join(self.dir, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+
+    def test_a_directory_glob_scans_only_that_directory(self):
+        self.write("examples/workflow.yml", 'model: "gpt-4o"\n')
+        self.write("README.md", 'MODEL = "gpt-4o-mini"\n')
+        hits = check.scan_repo(self.dir, ["examples/**"],
+                               {"gpt-4o", "gpt-4o-mini"})
+        self.assertEqual(hits, {"gpt-4o": ["examples/workflow.yml"]})
 
 
 if __name__ == "__main__":

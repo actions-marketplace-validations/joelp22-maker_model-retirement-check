@@ -19,12 +19,15 @@ each one up, and exits non-zero if anything is inside the window.
 
 ## What it checks against
 
-[referencesource.org's AI model deprecation and retirement dataset][ds] — 367
-records covering OpenAI, Anthropic, Google Vertex AI, Azure / Microsoft
-Foundry, AWS Bedrock, Cohere and Mistral. Every record carries the provider's
-own lifecycle page and a verbatim quote of the row the date was read from, so
-when the Action fails your build you can click through and see the sentence it
-is acting on.
+[referencesource.org's AI model deprecation and retirement dataset][ds] — 494
+records as of 2026-09-09, covering eight operators across eleven lifecycle
+pages: OpenAI, Anthropic, Azure / Microsoft Foundry, AWS Bedrock, Cohere,
+Mistral, Groq, and Google on four separate surfaces (Vertex AI, the Gemini
+Developer API, and the Agent Platform's open-model and partner-model pages).
+Every record carries the provider's own lifecycle page and a verbatim quote of
+the row the date was read from, so when the Action fails your build you can
+click through and see the sentence it is acting on. The Action prints the live
+record count on every run, so you never have to trust the number in a README.
 
 The dataset is re-checked on a schedule and every page shows its last-checked
 date. The Action prints the dataset's `last_verified` on every run, because a
@@ -34,17 +37,31 @@ build failure you cannot date is a build failure you will ignore.
 
 ## Output
 
+A real run, 2026-09-09, against a repo pinning four models in two files:
+
 ```
-model-retirement-check — 367 records, dataset last verified 2026-09-01
-scanned . for 389 known model IDs
+model-retirement-check — 494 records, dataset last verified 2026-09-09
+scanned . for 518 known model IDs
+
+ALREADY RETIRED (3):
+  claude-3-7-sonnet-20250219         2026-02-19  202 days ago  [Anthropic]
+      https://referencesource.org/ai-model-deprecation-and-retirement/claude-3-7-sonnet-20250219/
+      pinned in: src/llm.py
+  llama-3.1-8b-instant               2026-08-16  24 days ago  [Groq]
+      https://referencesource.org/ai-model-deprecation-and-retirement/llama-3-1-8b-instant/
+      pinned in: config/models.yaml
+  mistral-small-2506                 2026-07-31  40 days ago  [Mistral AI]
+      https://referencesource.org/ai-model-deprecation-and-retirement/mistral-small-2506/
+      pinned in: config/models.yaml
 
 RETIRING WITHIN 60 DAYS (1):
-  gpt-4o                             2026-10-01  in 23 days  [Microsoft Azure / Foundry]
-      https://referencesource.org/ai-model-deprecation-and-retirement/2024-05-13-gpt-4o/
-      also: 2027-04-14 — OpenAI
-      pinned in: src/llm.py, config/models.yaml
+  gpt-4o-mini-transcribe             2026-10-15  in 36 days  [Microsoft Azure / Foundry]
+      https://referencesource.org/ai-model-deprecation-and-retirement/2025-03-20-gpt-4o-mini-transcribe/
+      also: 2027-02-26 — OpenAI
+      also: 2027-06-15 — Microsoft Azure / Foundry
+      pinned in: src/llm.py
 
-::error::1 pinned model(s) retired or retiring within 60 days
+::error::4 pinned model(s) retired or retiring within 60 days
 ```
 
 It also writes a short summary to the job summary panel.
@@ -70,11 +87,22 @@ reports every date and decides the exit code on the **soonest one still in the
 future**, because that is the first day something breaks. Set `provider` when
 you know where you run and want only that operator's schedule.
 
-**A hedged date never fails a build.** Anthropic publishes "Not sooner than
-September 1, 2027" for some models — a floor, not a schedule. Anything that is
-not exactly one calendar date is listed separately and never counted. Turning a
-provider's deliberate hedge into a red build would be putting words in their
-mouth.
+**A hedged date never fails a build, and a date we cannot read says so.**
+Anthropic publishes "Not sooner than September 1, 2027" for some models, and
+Google publishes "May 28, 2027 or later" — floors, not schedules. Those are
+listed separately and never counted, because turning a provider's deliberate
+hedge into a red build is putting words in their mouth.
+
+Every operator spells its dates differently and the dataset keeps the spelling,
+so the Action reads `2026-10-01`, `October 23, 2026`, `Jan 20, 2027`,
+`April 4th, 2026` and `04/14/25`. Numeric dates like that last one are the only
+risky ones — `05/04/26` is two different days depending on who printed it — so
+the field order is not guessed per value, it is recorded per page against
+evidence from that page, and a page not on the list has its numeric dates
+reported as unreadable rather than assumed. "Unreadable" is deliberately a
+separate heading from "hedged": one is a bug here, the other is the provider's
+position, and reporting the first as the second is how a checker goes quiet
+without anyone noticing.
 
 **A network failure warns, it does not fail.** A check that breaks builds for
 unrelated reasons gets deleted from the workflow, and then you have no check at
@@ -107,7 +135,7 @@ dataset, no token.
 python3 test_check.py
 ```
 
-27 tests, standard library, no network — the dataset is stubbed over `file://`.
+41 tests, standard library, no network — the dataset is stubbed over `file://`.
 The substring cases are the ones that matter and they are covered explicitly.
 
 The suite is mutation-tested rather than merely green: deleting the trailing
@@ -115,6 +143,13 @@ lookaround, dropping the non-breaking-hyphen fold, or removing the sort keys
 each turn it red. That last one is not hypothetical — two operators publishing
 the same date for one ID crashed the first version, and no test caught it until
 it was run against the real data.
+
+Neither was the date reading. Until 2026-09-09 the Action understood only
+`YYYY-MM-DD`, and reported the other 253 of 494 published dates as provider
+hedges — an eight-operator claim backed by an Azure-and-half-of-OpenAI checker,
+failing silently, which is the worst direction for this tool to fail in. Every
+date test names a form taken from the live data, and the end-to-end tests for
+it were run against the previous version first to confirm they go red.
 
 ## Licence
 

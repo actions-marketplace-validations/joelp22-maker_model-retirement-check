@@ -8,16 +8,34 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 test_check.py
 
-  # Uses the action on itself. The repo pins no models, so the expected
-  # outcome is a pass — this proves the composite wiring and the live dataset
-  # fetch, which the unit tests deliberately stub out.
+  # Uses the action on itself, to prove the composite wiring and the live
+  # dataset fetch that the unit tests deliberately stub out.
+  #
+  # `days: 0` rather than 60, and that is the whole design of this job.
+  # `examples/workflow.yml` names real model IDs on purpose — it is text we
+  # ask strangers to paste into their own repo, and invented IDs there would
+  # be worse than no example at all. But a real ID drifts into any non-zero
+  # window eventually, so a 60-day self-check goes red on a date nobody
+  # changed. It did: this job failed on every push from 2026-09-08 to
+  # 2026-10-12, which is self-inflicted and a bad look on a repo whose
+  # product is failing other people's builds.
+  #
+  # At 0 the assertion is one we actually want: the models our own example
+  # tells people to pin are not already dead. That goes red when the example
+  # needs editing, and at no other time.
+  #
+  # It also now exercises `glob` narrowing for real. Until the fix on
+  # 2026-10-12 a glob naming a directory matched every file in the repo, so
+  # this step was scanning README.md, check.py and test_check.py — all of
+  # which cite retired models deliberately — rather than the one file it
+  # asked for.
   self:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: ./
         with:
-          days: '60'
+          days: '0'
           glob: 'examples/**'
 
   # And the other direction: a fixture that IS pinned to a retired model must
