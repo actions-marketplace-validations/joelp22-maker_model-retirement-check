@@ -36,11 +36,33 @@ means three outcomes have to stay apart: a date, a date the provider hedged
 ("Not sooner than September 1, 2027" is a floor, not a schedule, and must never
 fail a build), and a form this code cannot read — which is a defect here and is
 reported as one. See `read_date`.
+
+**Every date that decides the build is asked for twice.** The dataset is one
+download, and a download can be a mirror, a cache or a minute old. So before a
+date turns a build red, or is trusted to keep it green, the live record is
+asked whether it still states that date (`/api/check`, one small request per
+date, at most twenty a run). The answer carries the provider's own page and
+the sentence the date was read from, and both are printed under the row. If
+the live record no longer states the date, the row is reported and NOT
+counted: failing somebody's build on a date we have since corrected is the
+one mistake this tool cannot afford. If the live check cannot be reached, the
+downloaded date stands and the run says so. See `confirm_live`.
+
+**What a run sends, all of it:** two kinds of request to referencesource.org,
+the dataset download and those confirmations. Each carries a user agent naming
+this Action and its version and, on GitHub Actions, a four-character `caller`
+bucket. The bucket is the first 16 bits of a hash of the repository's numeric
+id: 65,536 possible values, so every value is shared by thousands of repositories
+and none of them can be worked back to one. It exists so that
+"how many different repositories use this" has an answer. No repository name,
+file path, model list or token is sent, and `--caller-id off` drops the
+bucket. See `user_agent`.
 """
 
 import argparse
 import datetime
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -49,8 +71,82 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DATA_URL = "https://referencesource.org/ai-model-deprecation-and-retirement/data.json"
-UA = "model-retirement-check/1.0 (+https://referencesource.org)"
+DATASET = "ai-model-deprecation-and-retirement"
+DATA_URL = "https://referencesource.org/" + DATASET + "/data.json"
+CHECK_URL = "https://referencesource.org/api/check"
+REPO_URL = "https://github.com/joelp22-maker/model-retirement-check"
+NAME = "model-retirement-check"
+
+
+def _version():
+    """The release this file belongs to, from the VERSION file beside it.
+
+    One place, because two would drift: the publisher tags the repository from
+    that file and the user agent is read from it here."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "VERSION"), encoding="utf-8") as fh:
+            v = fh.read().strip()
+    except OSError:
+        v = ""
+    return v if re.match(r"^\d+\.\d+\.\d+$", v) else "0.0.0"
+
+
+VERSION = _version()
+
+# How many dates one run confirms against the live record. A repository that
+# holds a model catalogue as data can pin hundreds of IDs, and a CI step that
+# makes hundreds of requests is a bad neighbour and a slow build. The rows
+# that decide the exit code are asked first, so the cap only ever leaves out
+# dates that are comfortably far away.
+MAX_CONFIRM = 20
+CONFIRM_TIMEOUT = 10
+
+# What the live record said about a date this run downloaded.
+CONFIRMED = "confirmed"    # the live record states this date
+CHANGED = "changed"        # the live record states something else, or is gone
+UNCHECKED = "unchecked"    # nobody could be asked; the downloaded date stands
+
+
+def caller_bucket(env=None):
+    """Four hex characters that stand for "one repository", and for no repository.
+
+    The first 16 bits of SHA-256 over the repository's numeric id. 65,536
+    values across every repository on GitHub means each value is shared by
+    thousands of them, so the bucket cannot be worked back to a
+    repository even by somebody who hashes every id there is. That is the
+    point of cutting it this short: a longer hash would be an identifier with
+    extra steps. What it can do is tell five callers from one, which is the
+    only question it is here to answer.
+
+    Empty outside GitHub Actions, where there is no repository id to hash."""
+    env = os.environ if env is None else env
+    rid = str(env.get("GITHUB_REPOSITORY_ID") or "").strip()
+    if not rid:
+        return ""
+    return hashlib.sha256((NAME + ":" + rid).encode("utf-8")).hexdigest()[:4]
+
+
+def user_agent(caller_id="auto", env=None):
+    """The name every request from this run carries.
+
+    `model-retirement-check/<version> (+<this repository>; caller=<bucket>)`.
+    The bucket is left off when `caller_id` is "off" and when there is no
+    repository id.
+
+    This Action's own repository runs it on every push to test it, and those
+    runs are not anybody using it. Its workflow sets
+    MODEL_RETIREMENT_CHECK_SELFTEST, and a run that carries it says so in its
+    name instead of passing as a caller."""
+    env = os.environ if env is None else env
+    if str(env.get("MODEL_RETIREMENT_CHECK_SELFTEST") or "").strip():
+        return "referencesource-action-selftest/{0} (+{1})".format(VERSION, REPO_URL)
+    bucket = caller_bucket(env) if caller_id != "off" else ""
+    return "{0}/{1} (+{2}{3})".format(
+        NAME, VERSION, REPO_URL, "; caller=" + bucket if bucket else "")
+
+
+UA = user_agent()
 
 # Files a model ID is normally pinned in. Deliberately not "everything": prose
 # in a README mentions model names constantly and none of those are pins.
@@ -71,11 +167,87 @@ SKIP_DIRS = {
 MAX_BYTES = 2 * 1024 * 1024        # don't read a lockfile or a bundled blob
 
 
-def load_dataset(url, timeout=30):
-    req = urllib.request.Request(url, headers={"User-Agent": UA,
+def _open(req, timeout):
+    """The one place this file touches the network, so a test can stand in it."""
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def load_dataset(url, timeout=30, ua=None):
+    req = urllib.request.Request(url, headers={"User-Agent": ua or UA,
                                                "Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with _open(req, timeout) as r:
         return json.loads(r.read().decode("utf-8"))
+
+
+def confirm_live(rec, check_url, ua=None, timeout=CONFIRM_TIMEOUT):
+    """Ask the live record whether it still states this record's shutdown date.
+
+    Returns (status, info). status is CONFIRMED, CHANGED or UNCHECKED; info is
+    a dict with whatever the answer carried: `source` and `quote` (the
+    provider's page and the sentence the date was read from), `in_quote`
+    (whether the date as written is inside that sentence), `live` (what the
+    live record states, when it is not what was asked) and `why` (one line,
+    when nothing could be confirmed).
+
+    The claim sent is the record's own `shutdown_date`, character for
+    character as downloaded, against the record's own id. So the only ways to
+    get anything but an agreement are the ones worth knowing about: the
+    download was stale, or the record was corrected or withdrawn in between.
+
+    Three answers are an agreement or the lack of one, and everything else is
+    silence. A timeout, a 500, a page of HTML where JSON should be: none of
+    those says anything about a model, so none of them may change a verdict.
+
+    A live record that states the SAME DAY in different words is an
+    agreement. The dataset keeps each provider's spelling, and a provider that
+    reformats `2026-10-01` as `October 1, 2026` has not moved a retirement."""
+    rid = str(rec.get("id") or "").strip()
+    claim = str(rec.get("shutdown_date") or "").strip()
+    if not rid or not claim:
+        return UNCHECKED, {"why": "the downloaded record carries no id to ask about"}
+    url = check_url + ("&" if "?" in check_url else "?") + urllib.parse.urlencode(
+        {"dataset": DATASET, "id": rid, "field": "shutdown_date", "claim": claim})
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": ua or UA,
+                                                   "Accept": "application/json"})
+        with _open(req, timeout) as r:
+            p = json.loads(r.read().decode("utf-8"))
+        if not isinstance(p, dict):
+            raise ValueError("the answer was not a JSON object")
+    except (urllib.error.URLError, ValueError, OSError) as e:
+        if hasattr(e, "close"):
+            e.close()              # an HTTP error holds its response open
+        return UNCHECKED, {"why": "the live check did not answer ({0})".format(
+            str(e)[:120]), "unreachable": True}
+
+    live_rec = p.get("record") if isinstance(p.get("record"), dict) else {}
+    info = {"source": live_rec.get("source") or "",
+            "quote": live_rec.get("source_quote") or "",
+            "in_quote": p.get("in_source_quote") is True}
+    verdict = p.get("verdict")
+    if verdict == "matches_record":
+        return CONFIRMED, info
+    stored = p.get("stored_values") if isinstance(p.get("stored_values"), dict) else {}
+    live = stored.get("shutdown_date")
+    if verdict in ("differs", "matches_quote"):
+        mine = read_date(claim, rec.get("source"))
+        theirs = read_date(live, live_rec.get("source") or rec.get("source"))
+        if mine[1] == DATED and theirs[1] == DATED and mine[0] == theirs[0]:
+            return CONFIRMED, info
+        info["live"] = live
+        return CHANGED, info
+    if verdict == "not_found":
+        info["live"] = None
+        info["why"] = "the live site no longer holds this record"
+        return CHANGED, info
+    return UNCHECKED, {"why": "the live check could not answer ({0})".format(
+        str(p.get("error") or p.get("detail") or verdict or "no verdict")[:120])}
+
+
+def one_line(text, limit=300):
+    """A quote on one line of a build log: whitespace collapsed, a long one cut and marked."""
+    s = " ".join(str(text or "").split())
+    return s if len(s) <= limit else s[:limit].rstrip() + " ...(cut)"
 
 
 MONTHS = {}
@@ -93,6 +265,14 @@ _ISO = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _NAMED = re.compile(
     r"\b(" + "|".join(sorted(MONTHS, key=len, reverse=True)) +
     r")\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b", re.I)
+# The same, day first: IBM prints `8 August 2026`. A month written as a word
+# still says which number is the day, so this too is read from any page. It
+# was not read at all until 1.1.0, and all 19 of IBM watsonx.ai's dated models
+# were being reported as "a date this check could not read".
+_NAMED_DMY = re.compile(
+    r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(" +
+    "|".join(sorted(MONTHS, key=len, reverse=True)) +
+    r")\.?,?\s+(\d{4})\b", re.I)
 
 # `04/14/25` does not. It is April 14th to an American page and nothing at all
 # to a European one, and guessing wrong fails somebody's build on the wrong
@@ -117,10 +297,18 @@ _NAMED = re.compile(
 #   43 rows are real calendar dates and no model retires before it is
 #   deprecated. Read D/M/Y, 42 of the 43 contain a month like 22 or 31.
 #
+#   docs.sambanova.ai — read 2026-11-16. Every table of numeric dates sits
+#   under a heading that gives the same day in words, and the ambiguous ones
+#   are covered: `6/9/2026` under "June 9, 2026", `3/9/2026` under "March 9,
+#   2026", `4/6/2026` under "April 6, 2026", `10/1/2026` under "October 1,
+#   2026". Of the 16 SambaNova dates in the dataset that day, 10 (`4/14/2025`,
+#   `6/25/2025`, `5/18/2026`, `6/19/2025`) cannot be day-first at all.
+#
 # A two-digit year means 20YY. Groq is the only page that prints one.
 NUMERIC_DATE_ORDER = {
     "console.groq.com": "MDY",
     "docs.mistral.ai": "MDY",
+    "docs.sambanova.ai": "MDY",
 }
 _NUMERIC = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{2}|\d{4})\b")
 
@@ -167,7 +355,7 @@ def read_date(value, source=""):
         return None, UNSTATED
 
     order = NUMERIC_DATE_ORDER.get(_host(source))
-    for rx in (_ISO, _NAMED, _NUMERIC if order else None):
+    for rx in (_ISO, _NAMED, _NAMED_DMY, _NUMERIC if order else None):
         if rx is None:
             continue
         m = rx.search(s)
@@ -201,6 +389,8 @@ def _to_date(m, rx, order):
             y, mo, da = (int(g) for g in m.groups())
         elif rx is _NAMED:
             mo, da, y = MONTHS[m.group(1).lower()], int(m.group(2)), int(m.group(3))
+        elif rx is _NAMED_DMY:
+            da, mo, y = int(m.group(1)), MONTHS[m.group(2).lower()], int(m.group(3))
         else:
             a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
             mo, da = (a, b) if order == "MDY" else (b, a)
@@ -331,14 +521,34 @@ def main(argv=None):
     ap.add_argument("--data-url", default=DATA_URL)
     ap.add_argument("--on-error", choices=["warn", "fail"], default="warn",
                     help="what to do when the dataset cannot be fetched")
+    ap.add_argument("--check-url", default=CHECK_URL,
+                    help="where each deciding date is confirmed against the "
+                         "live record; 'off' skips the confirmation")
+    ap.add_argument("--caller-id", default="auto",
+                    help="'auto' adds a four-character bucket of the repository "
+                         "id to the user agent; 'off' sends none")
     ap.add_argument("--today", default="", help="override today's date (testing)")
     args = ap.parse_args(argv)
 
     today = read_date(args.today)[0] or datetime.date.today()
     providers = [p.strip() for p in args.provider.split(",") if p.strip()]
+    caller_id = "off" if args.caller_id.strip().lower() in (
+        "off", "none", "false", "no", "0") else "auto"
+    ua = user_agent(caller_id)
+    check_url = args.check_url.strip()
+    if check_url.lower() in ("", "off", "none", "false", "no", "0"):
+        check_url = ""
+
+    # Said before the first request and on every path out of this function:
+    # a run that finds nothing to check, or cannot read the dataset, has
+    # still sent this name, and the person reading the log is owed it.
+    print("this run names itself to referencesource.org as: {0}".format(ua))
+    if "caller=" in ua:
+        print("  (caller is a 1-in-65,536 bucket shared by thousands of "
+              "repositories, not yours by name; `caller-id: off` drops it)")
 
     try:
-        data = load_dataset(args.data_url)
+        data = load_dataset(args.data_url, ua=ua)
     except (urllib.error.URLError, ValueError, OSError) as e:
         # A flaky network is not a retiring model. Failing the build here would
         # teach people to delete the step, which costs more than it saves.
@@ -351,6 +561,15 @@ def main(argv=None):
     idx = index_models(records, providers or None)
     print("model-retirement-check — {0} records, dataset last verified {1}".format(
         len(records), data.get("last_verified") or "?"))
+    # The dataset carries its own use-by date and every page of it shows a
+    # banner once that has passed. A build log is a page too.
+    stale = read_date(data.get("stale_after"))[0]
+    past_use_by = bool(stale and stale < today)
+    if past_use_by:
+        print("note: this dataset says it is stale after {0}, and that has "
+              "passed. Its dates were last re-read against the providers' "
+              "pages on {1}; a date announced since may be missing.".format(
+                  stale.isoformat(), data.get("last_verified") or "?"))
 
     if args.models.strip():
         wanted = [m.strip() for m in re.split(r"[,\n]", args.models) if m.strip()]
@@ -394,6 +613,66 @@ def main(argv=None):
             bucket = soon if (d - today).days <= args.days else later
             bucket.append((name, (d, rec), dated, hits[name]))
 
+    # ---- ask the live record about every date that decides this run ----
+    #
+    # Order is the point of the cap: the dates that turn the build red first,
+    # then the ones inside the window, then the ones being trusted to be far
+    # away. One record can decide for two names (`gpt-4o` and
+    # `gpt-4o-2024-05-13` are the same row), so answers are kept by record and
+    # a record is asked about once. After the first request that gets no
+    # answer at all, nothing more is asked: twenty timeouts in a row is three
+    # minutes of somebody's build spent learning what the first one said.
+    live, asked, gave_up = {}, 0, ""
+    if check_url:
+        for rows in (retired, soon, later):
+            for _name, (_d, rec), _dated, _files in rows:
+                key = id(rec)
+                if key in live:
+                    continue
+                if gave_up:
+                    live[key] = (UNCHECKED, {"why": gave_up})
+                elif asked >= MAX_CONFIRM:
+                    live[key] = (UNCHECKED, {"why": "this run confirms the first "
+                                             "{0} dates and this was not one of "
+                                             "them".format(MAX_CONFIRM)})
+                else:
+                    asked += 1
+                    live[key] = confirm_live(rec, check_url, ua)
+                    if live[key][1].get("unreachable"):
+                        gave_up = ("the live check stopped answering earlier in "
+                                   "this run, so this date was not asked about")
+
+    def status_of(rec):
+        return live.get(id(rec), (None, {}))
+
+    # A row whose date the live record no longer states is taken out of
+    # whichever list it was in. It is printed under its own heading and it
+    # decides nothing.
+    changed = []
+    for rows in (retired, soon, later):
+        for row in list(rows):
+            if status_of(row[1][1])[0] == CHANGED:
+                rows.remove(row)
+                changed.append(row)
+    confirmed = sum(1 for st, _i in live.values() if st == CONFIRMED)
+
+    def evidence(rec):
+        """The provider's page, its sentence, and what the live record said."""
+        st, info = status_of(rec)
+        source = info.get("source") or rec.get("source") or ""
+        quote = info.get("quote") or rec.get("source_quote") or ""
+        if source:
+            print("      provider's page: {0}".format(source))
+        if quote:
+            print("      it says: \"{0}\"".format(one_line(quote)))
+        if st == CONFIRMED:
+            print("      live record: confirmed just now{0}".format(
+                "" if info.get("in_quote") else
+                " (the date is spelled differently in the sentence above)"))
+        elif st == UNCHECKED:
+            print("      live record: not confirmed, {0}; this date is from the "
+                  "downloaded dataset".format(info.get("why") or "no answer"))
+
     def show(rows):
         for name, (d, rec), dated, files in rows:
             days = (d - today).days
@@ -403,6 +682,7 @@ def main(argv=None):
                 else "in {0} days".format(days),
                 rec.get("provider") or "?"))
             print("      {0}".format(rec.get("url") or ""))
+            evidence(rec)
             if len(dated) > 1:
                 # Dedupe on the line we are about to print, not on the record.
                 # One operator can list the same ID as several dated version
@@ -429,8 +709,27 @@ def main(argv=None):
         print("\nDated, but further out than {0} days ({1}):".format(
             args.days, len(later)))
         for name, (d, rec), _dated, _f in later:
-            print("  {0:<34} {1}  [{2}]".format(
-                name, d.isoformat(), rec.get("provider") or "?"))
+            print("  {0:<34} {1}  [{2}]{3}".format(
+                name, d.isoformat(), rec.get("provider") or "?",
+                "  confirmed live" if status_of(rec)[0] == CONFIRMED else ""))
+    if changed:
+        # Not a retirement and not a pass: two of our own answers disagree.
+        # The download said one thing and the live record says another, which
+        # means the download was stale or the record was corrected since. The
+        # row is shown with both and counted as neither.
+        print("\nNOT COUNTED ({0}) — the live record no longer states the date "
+              "this run downloaded:".format(len(changed)))
+        for name, (d, rec), _dated, _f in changed:
+            info = status_of(rec)[1]
+            now_says = ("it holds no such record now" if info.get("live") is None
+                        else "it now states {0!r}".format(info.get("live")))
+            print("  {0:<34} downloaded {1}; {2}  [{3}]".format(
+                name, d.isoformat(), now_says, rec.get("provider") or "?"))
+            print("      {0}".format(rec.get("url") or ""))
+        print("::warning::model-retirement-check left {0} model(s) out of the "
+              "verdict: the live record no longer states the downloaded date. "
+              "Run again; if it persists the dataset URL is a stale copy".format(
+                  len(changed)))
     if undated:
         print("\nNo plain shutdown date published ({0}) — the provider hedged or "
               "has not said:".format(len(undated)))
@@ -456,6 +755,10 @@ def main(argv=None):
         print("\nAsked about, not in the dataset ({0}): {1}".format(
             len(unknown), ", ".join(unknown[:20])))
 
+    if check_url:
+        print("\n{0} of {1} deciding date(s) confirmed against the live record at "
+              "{2}".format(confirmed, len(live), check_url))
+
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         try:
@@ -463,10 +766,17 @@ def main(argv=None):
                 fh.write("### model-retirement-check\n\n"
                          "{0} already retired, {1} retiring within {2} days, "
                          "{3} dated further out.\n\n"
-                         "Dates from [referencesource.org]({4}), last verified {5}.\n"
+                         "Dates from [referencesource.org]({4}), last verified {5}."
+                         "{6}\n"
                          .format(len(retired), len(soon), args.days, len(later),
                                  data.get("url") or DATA_URL,
-                                 data.get("last_verified") or "?"))
+                                 data.get("last_verified") or "?",
+                                 (" {0} of {1} deciding date(s) confirmed against "
+                                  "the live record.".format(confirmed, len(live))
+                                  if check_url else "") +
+                                 (" The dataset is past its own stale-after "
+                                  "date, {0}.".format(stale.isoformat())
+                                  if past_use_by else "")))
         except OSError:
             pass
 

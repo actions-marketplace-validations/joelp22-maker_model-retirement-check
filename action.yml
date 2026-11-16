@@ -1,8 +1,7 @@
 name: 'Model retirement check'
-description: >-
-  Fail the build when an AI model this repo pins is already retired or shuts
-  down within N days. Dates read from provider lifecycle pages, each quoted
-  and linked.
+# One line, under 125 characters: the Marketplace listing prints this under
+# the name and the release page warns on anything longer.
+description: "Fail the build when a pinned AI model is retired or retires within N days. Dates quoted from each provider's own page."
 author: 'referencesource.org'
 
 branding:
@@ -55,6 +54,21 @@ inputs:
       deleted, which costs more than it saves.
     required: false
     default: 'warn'
+  check-url:
+    description: >-
+      Where each date that decides the run is confirmed against the live
+      record before it is believed (one small request per date, at most 20).
+      "off" skips the confirmation and trusts the download.
+    required: false
+    default: 'https://referencesource.org/api/check'
+  caller-id:
+    description: >-
+      "auto" (default) adds a four-character bucket to the user agent so that
+      distinct repositories can be counted: 16 bits of a hash of the
+      repository's numeric id, shared by thousands of repositories, never the
+      name. "off" sends no bucket.
+    required: false
+    default: 'auto'
 
 runs:
   using: 'composite'
@@ -70,3 +84,5 @@ runs:
         --provider "${{ inputs.provider }}"
         --data-url "${{ inputs.data-url }}"
         --on-error "${{ inputs.on-error }}"
+        --check-url "${{ inputs.check-url }}"
+        --caller-id "${{ inputs.caller-id }}"

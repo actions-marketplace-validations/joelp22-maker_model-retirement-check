@@ -22,4 +22,10 @@ jobs:
           # Or skip the scan and be exact:
           # models: |
           #   gpt-4o
-          #   claude-sonnet-4-5
+          #   claude-haiku-4-5
+          # Each deciding date is confirmed against the live record (one small
+          # request per date). To trust the download alone:
+          # check-url: 'off'
+          # Requests carry a four-character bucket so distinct repositories
+          # can be counted (never the repository's name). To send none:
+          # caller-id: 'off'

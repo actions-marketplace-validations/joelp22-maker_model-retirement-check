@@ -15,54 +15,90 @@ from a 404 in production.
 ```
 
 That is the whole setup. It scans the repo for model IDs it recognises, looks
-each one up, and exits non-zero if anything is inside the window.
+each one up, and exits non-zero if anything is inside the window. Every row it
+prints carries the provider's own page and the sentence on it that states the
+date, so a red build can be checked by clicking once.
+
+`@v1` follows releases of version 1. Pin `@v1.1.0` if you would rather choose
+when to move; [CHANGELOG.md](CHANGELOG.md) says what each release changed.
 
 ## What it checks against
 
-[referencesource.org's AI model deprecation and retirement dataset][ds] — 494
-records as of 2026-09-09, covering eight operators across eleven lifecycle
-pages: OpenAI, Anthropic, Azure / Microsoft Foundry, AWS Bedrock, Cohere,
-Mistral, Groq, and Google on four separate surfaces (Vertex AI, the Gemini
-Developer API, and the Agent Platform's open-model and partner-model pages).
-Every record carries the provider's own lifecycle page and a verbatim quote of
-the row the date was read from, so when the Action fails your build you can
-click through and see the sentence it is acting on. The Action prints the live
+[referencesource.org's AI model deprecation and retirement dataset][ds]: 1,050
+records as of 2026-11-16, from 24 published schedules of 20 operators. OpenAI,
+Anthropic, Azure / Microsoft Foundry, AWS Bedrock, Google (Vertex AI, the
+Gemini Developer API, and the Agent Platform's open-model and partner-model
+pages), Cohere, Mistral, Groq, Cerebras, xAI, DeepSeek, Moonshot AI, Together
+AI, SambaNova, IBM watsonx.ai, Oracle, Databricks, Nebius, Alibaba Cloud and
+GitHub Copilot. Every record carries the provider's own lifecycle page and a
+verbatim quote of the row the date was read from. The Action prints the live
 record count on every run, so you never have to trust the number in a README.
 
 The dataset is re-checked on a schedule and every page shows its last-checked
 date. The Action prints the dataset's `last_verified` on every run, because a
-build failure you cannot date is a build failure you will ignore.
+build failure you cannot date is a build failure you will ignore. If the
+dataset is past its own stale-after date the run says that too, in the log and
+in the job summary.
+
+It is a compilation, not an authority. The authority is the provider's page,
+which is why each row links it and quotes it.
 
 [ds]: https://referencesource.org/ai-model-deprecation-and-retirement/
 
 ## Output
 
-A real run, 2026-09-09, against a repo pinning four models in two files:
+What a run printed on 2026-11-16 for a repo pinning six models in two files:
 
 ```
-model-retirement-check — 494 records, dataset last verified 2026-09-09
-scanned . for 518 known model IDs
+this run names itself to referencesource.org as: model-retirement-check/1.1.0 (+https://github.com/joelp22-maker/model-retirement-check)
+model-retirement-check — 1050 records, dataset last verified 2026-10-12
+note: this dataset says it is stale after 2026-11-11, and that has passed. Its dates were last re-read against the providers' pages on 2026-10-12; a date announced since may be missing.
+scanned . for 1066 known model IDs
 
 ALREADY RETIRED (3):
-  claude-3-7-sonnet-20250219         2026-02-19  202 days ago  [Anthropic]
+  claude-3-7-sonnet-20250219         2026-02-19  270 days ago  [Anthropic]
       https://referencesource.org/ai-model-deprecation-and-retirement/claude-3-7-sonnet-20250219/
+      provider's page: https://platform.claude.com/docs/en/about-claude/model-deprecations.md
+      it says: "| February 19, 2026 | `claude-3-7-sonnet-20250219` | `claude-sonnet-5-5` |"
+      live record: confirmed just now
       pinned in: src/llm.py
-  llama-3.1-8b-instant               2026-08-16  24 days ago  [Groq]
-      https://referencesource.org/ai-model-deprecation-and-retirement/llama-3-1-8b-instant/
-      pinned in: config/models.yaml
-  mistral-small-2506                 2026-07-31  40 days ago  [Mistral AI]
-      https://referencesource.org/ai-model-deprecation-and-retirement/mistral-small-2506/
-      pinned in: config/models.yaml
-
-RETIRING WITHIN 60 DAYS (1):
-  gpt-4o-mini-transcribe             2026-10-15  in 36 days  [Microsoft Azure / Foundry]
+  gpt-4o-mini-transcribe             2026-10-15  32 days ago  [Microsoft Azure / Foundry]
       https://referencesource.org/ai-model-deprecation-and-retirement/2025-03-20-gpt-4o-mini-transcribe/
+      provider's page: https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule
+      it says: "| gpt-4o-mini-transcribe | 2025-03-20 | GA | 2026-10-15 | — |"
+      live record: confirmed just now
       also: 2027-02-26 — OpenAI
       also: 2027-06-15 — Microsoft Azure / Foundry
       pinned in: src/llm.py
+  llama-3.1-8b-instant               2026-08-16  92 days ago  [Groq]
+      https://referencesource.org/ai-model-deprecation-and-retirement/llama-3-1-8b-instant/
+      provider's page: https://console.groq.com/docs/deprecations.md
+      it says: "| llama-3.1-8b-instant | 08/16/26 | openai/gpt-oss-20b |"
+      live record: confirmed just now
+      pinned in: config/models.yaml
+
+RETIRING WITHIN 60 DAYS (1):
+  claude-sonnet-4-5                  2026-11-30  in 14 days  [Microsoft Azure / Foundry]
+      https://referencesource.org/ai-model-deprecation-and-retirement/claude-sonnet-4-5/
+      provider's page: https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule
+      it says: "| claude-sonnet-4-5 | 1 | GA | 2026-11-30 | claude-sonnet-5-5 |"
+      live record: confirmed just now
+      pinned in: config/models.yaml
+
+Dated, but further out than 60 days (1):
+  claude-haiku-4-5                   2027-02-22  [Microsoft Azure / Foundry]  confirmed live
+
+No plain shutdown date published (1) — the provider hedged or has not said:
+  claude-fable-5-2                   'Not sooner than November 9, 2027'  [Anthropic]
+
+5 of 5 deciding date(s) confirmed against the live record at https://referencesource.org/api/check
 
 ::error::4 pinned model(s) retired or retiring within 60 days
 ```
+
+That run was made from a laptop, so the name on its first line carries no
+`caller` value; on GitHub Actions it ends `; caller=3fa9)` or similar. See
+[What it sends](#what-it-sends).
 
 It also writes a short summary to the job summary panel.
 
@@ -77,6 +113,38 @@ It also writes a short summary to the job summary panel.
 | `provider` | — | restrict to one operator's dates, e.g. `OpenAI` |
 | `data-url` | the dataset | override only to pin a mirror |
 | `on-error` | `warn` | `warn` or `fail` when the dataset can't be fetched |
+| `check-url` | `https://referencesource.org/api/check` | where deciding dates are confirmed; `off` skips it |
+| `caller-id` | `auto` | `off` sends no caller bucket (see below) |
+
+## What it sends
+
+Two kinds of request, both to referencesource.org, and nothing else:
+
+1. **One download of the dataset** (`data-url`).
+2. **One small request per date that decides the run**, at most 20, to
+   `check-url`. Each asks one question: does record *X* still state shutdown
+   date *Y*? The parameters are the dataset's name, the record's id, the word
+   `shutdown_date` and the date. Not your repository, not your file paths, not
+   the list of models you pin beyond the ids being asked about.
+
+Both carry this user agent:
+
+```
+model-retirement-check/1.1.0 (+https://github.com/joelp22-maker/model-retirement-check; caller=3fa9)
+```
+
+`caller` is there so we can tell five repositories using this from one
+repository running it five times, which is the only usage figure an Action's
+author can get: GitHub publishes no install count. It is the first four hex
+characters of SHA-256 over your repository's numeric id. Four characters is
+65,536 possible values across every repository on GitHub, so each value is
+shared by thousands of repositories and cannot be worked back to yours, by us
+or by anyone. It is not sent outside GitHub Actions.
+
+Set `caller-id: off` and it is gone. Set `check-url: off` and the second kind
+of request is never made. Every run prints the exact user agent it sent, so
+you do not have to take this section's word for it. No token is used and no
+cookie is set. The service is automated; nobody reads individual requests.
 
 ## Three decisions worth knowing about
 
@@ -95,7 +163,7 @@ hedge into a red build is putting words in their mouth.
 
 Every operator spells its dates differently and the dataset keeps the spelling,
 so the Action reads `2026-10-01`, `October 23, 2026`, `Jan 20, 2027`,
-`April 4th, 2026` and `04/14/25`. Numeric dates like that last one are the only
+`April 4th, 2026`, `8 August 2026` and `04/14/25`. Numeric dates like that last one are the only
 risky ones — `05/04/26` is two different days depending on who printed it — so
 the field order is not guessed per value, it is recorded per page against
 evidence from that page, and a page not on the list has its numeric dates
@@ -107,6 +175,18 @@ without anyone noticing.
 **A network failure warns, it does not fail.** A check that breaks builds for
 unrelated reasons gets deleted from the workflow, and then you have no check at
 all. Set `on-error: fail` if you would rather block.
+
+**A date is asked for twice before it decides anything.** The dataset is one
+download, and a download can be a mirror, a cache, or a minute old. So each
+date that would fail the build, and each one being trusted to keep it green, is
+put to the live record: does it still state this date? When it does, the row
+says `live record: confirmed just now`. When it does not, the row moves under
+`NOT COUNTED` with both dates and a warning, and it neither fails the build
+nor passes it. Failing your build on a date we have since corrected is the one
+mistake this tool cannot afford. When the live check cannot be reached at all,
+the downloaded date stands, the row says so, and nothing else changes: silence
+is not an answer. A provider that respells the same day (`2026-10-01` becoming
+`October 1, 2026`) has not moved a retirement, and that counts as confirmed.
 
 ## Substring matching, and why the scan is narrow
 
@@ -126,8 +206,8 @@ find every ID in it. Narrow with `glob`, or use `models` and be exact.
 ## Requirements
 
 Python 3.8+ on the runner, which every `ubuntu-*`, `macos-*` and
-`windows-*` image has. No dependencies, no network beyond one GET of the
-dataset, no token.
+`windows-*` image has. No dependencies and no token. The network use is the
+two kinds of request under [What it sends](#what-it-sends).
 
 ## Tests
 
@@ -135,8 +215,12 @@ dataset, no token.
 python3 test_check.py
 ```
 
-41 tests, standard library, no network — the dataset is stubbed over `file://`.
-The substring cases are the ones that matter and they are covered explicitly.
+79 tests, standard library. None of them reaches the internet, and that is
+enforced rather than promised: every request the checker makes goes through
+one function, and the suite replaces it with one that refuses anything but a
+file or this machine's own loopback, where a small stand-in for the live check
+runs. The substring cases are the ones that matter and they are covered
+explicitly.
 
 The suite is mutation-tested rather than merely green: deleting the trailing
 lookaround, dropping the non-breaking-hyphen fold, or removing the sort keys
