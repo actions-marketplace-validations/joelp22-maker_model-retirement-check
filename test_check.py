@@ -840,6 +840,71 @@ class TestLiveConfirmation(unittest.TestCase):
             self.assertEqual(sorted(s["q"]), ["claim", "dataset", "field", "id"])
 
 
+class TestAProviderRowThatNamesSeveralIds(unittest.TestCase):
+    """OpenAI's row names the bare id and the dated id in one cell. We index
+    the record under the dated id, so until 1.2.0 a workflow pinning `gpt-5`
+    was told there was no OpenAI record and passed five days before the
+    shutdown. The cell is the boundary: the replacement model is in its own
+    column and must never inherit the deprecated model's date."""
+
+    ROW = ("| **Dec 11, 2026** | `gpt-5`, `gpt-5-2025-08-07` | Deprecated | "
+           "`gpt-6.2-sol` | Jun 11, 2026 |")
+
+    def test_the_bare_id_in_the_same_cell_is_claimed(self):
+        self.assertEqual(
+            check.row_ids(self.ROW, "gpt-5-2025-08-07", "gpt-6.2-sol"),
+            ["gpt-5"])
+
+    def test_the_replacement_is_never_claimed(self):
+        for rep in ("gpt-6.2-sol", "", "something else"):
+            self.assertNotIn(
+                "gpt-6.2-sol",
+                check.row_ids(self.ROW, "gpt-5-2025-08-07", rep))
+
+    def test_an_id_in_another_cell_is_never_claimed(self):
+        self.assertEqual(
+            check.row_ids("| Oct 1 | `ada` | Deprecated | `babbage-002` |",
+                          "ada", "babbage-002"), [])
+
+    def test_prose_claims_nothing(self):
+        self.assertEqual(
+            check.row_ids("* `gemini-2.0-flash` * June 1, 2026 * "
+                          "`gemini-3.6-flash`", "gemini-2.0-flash",
+                          "gemini-3.6-flash"), [])
+
+    def test_an_escaped_pipe_does_not_cut_the_cell(self):
+        self.assertEqual(
+            sorted(check.row_ids(
+                r"| Oct 23 | `gpt-4-0613` \| `gpt-4`, `gpt-4-completions` "
+                r"| `gpt-5.6-sol` |", "gpt-4-0613", "gpt-5.6-sol")),
+            ["gpt-4", "gpt-4-completions"])
+
+    def test_the_index_answers_the_bare_id_with_the_providers_row(self):
+        idx = check.index_models([{
+            "model_id": "gpt-5-2025-08-07", "provider": "OpenAI",
+            "shutdown_date": "Dec 11, 2026",
+            "replacement_model": "gpt-6.2-sol", "source_quote": self.ROW,
+        }])
+        self.assertIn("gpt-5", idx)
+        self.assertEqual(idx["gpt-5"][0]["shutdown_date"], "Dec 11, 2026")
+        self.assertNotIn("gpt-6.2-sol", idx)
+
+    def test_a_bare_id_already_held_keeps_both_dates(self):
+        """Azure files `gpt-5` under that name with a 2027 date. The bare id
+        has to carry both, and the run decides on the nearest."""
+        idx = check.index_models([
+            {"model_id": "gpt-5", "provider": "Microsoft Azure / Foundry",
+             "shutdown_date": "2027-02-09",
+             "source_quote": "| gpt-5 | 2025-08-07 | GA | 2027-02-09 | — |"},
+            {"model_id": "gpt-5-2025-08-07", "provider": "OpenAI",
+             "shutdown_date": "Dec 11, 2026",
+             "replacement_model": "gpt-6.2-sol", "source_quote": self.ROW},
+        ])
+        self.assertEqual(len(idx["gpt-5"]), 2)
+        self.assertEqual({r["provider"] for r in idx["gpt-5"]},
+                         {"Microsoft Azure / Foundry", "OpenAI"})
+
+
 class TestTheSuiteCannotReachTheInternet(unittest.TestCase):
     def test_a_real_address_is_refused_loudly(self):
         with self.assertRaises(AssertionError):

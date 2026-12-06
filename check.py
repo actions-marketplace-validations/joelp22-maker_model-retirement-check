@@ -72,6 +72,7 @@ import urllib.parse
 import urllib.request
 
 DATASET = "ai-model-deprecation-and-retirement"
+ORIGIN = "https://referencesource.org"
 DATA_URL = "https://referencesource.org/" + DATASET + "/data.json"
 CHECK_URL = "https://referencesource.org/api/check"
 REPO_URL = "https://github.com/joelp22-maker/model-retirement-check"
@@ -403,6 +404,51 @@ def _to_date(m, rx, order):
         return None
 
 
+def model_home(model_id):
+    """The one address that answers for an id, with today's date.
+
+    Served by a function, so the whole id goes in one path segment
+    percent-encoded -- which is what makes the slashes in
+    `meta-llama/Llama-3.3-70B-Instruct`, the colon in a Bedrock id and the `@`
+    in a Vertex id work.
+    """
+    return "{0}/models/{1}/".format(
+        ORIGIN, urllib.parse.quote(str(model_id or ""), safe=""))
+
+
+_CELL_SPLIT = re.compile(r"(?<!\\)\|")
+
+
+def row_ids(quote, model_id, replacement=""):
+    """The other ids the provider's own row names for *this* model.
+
+    OpenAI's deprecations table puts the bare id and the dated id in one cell:
+    `| **Dec 11, 2026** | `gpt-5`, `gpt-5-2025-08-07` | Deprecated | ... |`.
+    The dataset files that row under the dated id, so without this a workflow
+    pinning `gpt-5` -- the id almost everybody writes -- saw no OpenAI record
+    and passed five days before OpenAI switched it off.
+
+    Only ids in the *same cell* as this record's own id count: the replacement
+    model sits in its own column and is a different model with a different
+    fate. A quote that is prose rather than a table row gives nothing, because
+    there is no cell to bound the claim with.
+
+    The same rule, worded the same way, is in the registry behind
+    referencesource.org/models/ and in both model-pin-check packages; the
+    studio's gate is ops/model-row-ids-selftest.py.
+    """
+    q = quote or ""
+    if "|" not in q or not model_id:
+        return []
+    for cell in _CELL_SPLIT.split(q.strip().strip("|")):
+        ids = re.findall(r"`([^`]+)`", cell)
+        if model_id not in ids:
+            continue
+        rep = (replacement or "").strip()
+        return [i for i in dict.fromkeys(ids) if i != model_id and i != rep]
+    return []
+
+
 def index_models(records, providers=None):
     """{model id or id-version: [record, ...]} — the names a repo might pin."""
     idx = {}
@@ -418,6 +464,9 @@ def index_models(records, providers=None):
         if ver:
             keys.add("{0}-{1}".format(mid, ver))     # gpt-4o-2024-05-13
             keys.add("{0}:{1}".format(mid, ver))
+        # Every other id the provider's own row names for this same model.
+        keys.update(row_ids(rec.get("source_quote"), mid,
+                            rec.get("replacement_model")))
         for k in keys:
             idx.setdefault(k, []).append(rec)
     return idx
@@ -682,6 +731,14 @@ def main(argv=None):
                 else "in {0} days".format(days),
                 rec.get("provider") or "?"))
             print("      {0}".format(rec.get("url") or ""))
+            # The one address that answers for the id this repo actually
+            # pinned, with the days left counted on the day it is read. The
+            # record page above is one provider's filing under its own id,
+            # which is not the id in the file when a provider's row names
+            # several -- so a reader following the link above alone could land
+            # on a page titled with an id they never wrote.
+            print("      today's date for this id: {0}".format(
+                model_home(name)))
             evidence(rec)
             if len(dated) > 1:
                 # Dedupe on the line we are about to print, not on the record.

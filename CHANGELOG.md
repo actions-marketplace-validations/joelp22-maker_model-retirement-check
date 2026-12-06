@@ -1,5 +1,24 @@
 # Changes
 
+## 1.2.0 (2026-12-06)
+
+- **A provider row that names several model ids is now an answer under each of
+  them. Upgrade if you pin `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`,
+  `o3` or `o3-pro`: every earlier release passed your build, and OpenAI
+  switches all six off on its own API on 11 December 2026.** OpenAI's
+  deprecations table puts the bare id and the dated id in one cell —
+  `` | **Dec 11, 2026** | `gpt-5`, `gpt-5-2025-08-07` | Deprecated | ... | `` —
+  and the dataset files that row under the dated id. So a workflow pinning
+  `gpt-5` matched only Microsoft's Azure row, which says 2027. The id that was
+  answered for was the one almost nobody writes. The cell is the boundary, so
+  the replacement model, which sits in its own column, is never given the
+  deprecated model's date. 18 records gained ids this way, all OpenAI's; it is
+  the only provider of the 24 in the dataset that packs ids into one cell.
+- **Each row prints `referencesource.org/models/<the id you pinned>/`**, the
+  one address that answers for that id with the days left counted on the day
+  you read it. The record link above it is one provider's filing under its own
+  id, which — as the change above shows — is not always the id in your file.
+
 ## 1.1.0 (2026-11-16)
 
 - **Every date that decides a run is confirmed against the live record before
