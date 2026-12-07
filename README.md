@@ -22,6 +22,12 @@ date, so a red build can be checked by clicking once.
 `@v1` follows releases of version 1. Pin `@v1.2.0` if you would rather choose
 when to move; [CHANGELOG.md](CHANGELOG.md) says what each release changed.
 
+A red build tells you when you next push. To be told when a date is published,
+moved or withdrawn whether or not anyone pushes, watch the releases of
+[ai-model-shutdown-alerts](https://github.com/joelp22-maker/ai-model-shutdown-alerts)
+(one a week, from GitHub, no sign-up) or subscribe to your provider's issue
+there.
+
 ## What it checks against
 
 [referencesource.org's AI model deprecation and retirement dataset][ds]: 1,050
