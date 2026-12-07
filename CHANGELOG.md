@@ -1,5 +1,33 @@
 # Changes
 
+## 1.2.1 (2026-12-07)
+
+- **If your workflow calls OpenAI's own API with `gpt-4o-mini`, `gpt-4.1` or
+  `gpt-4.1-mini`: every earlier release told you 14 April 2027, which is
+  Microsoft's date for Azure. OpenAI switches all three off on its own API on
+  14 January 2027, and this release says so.** Where two providers publish a
+  row for one model id, the dataset files them as one record: the first
+  provider's date leads and the other's is listed beside it as a
+  disagreement. Up to 1.2.0 only the leading date was read. From 1.2.1 a
+  second provider's date that is still to come is read as well, printed under
+  that provider's name with its own page and sentence, and the earliest
+  decides, as it always has between separate records. On the dataset of 7
+  December 2026 this moves 13 ids to an earlier date, five of them inside a
+  60-day window: the three above, `claude-opus-4-5` (22 January, Google's
+  partner-model schedule) and `mistral-large-2512` (12 January, IBM
+  watsonx.ai), plus `gpt-oss-120b` on Together AI (9 December). `provider:`
+  still limits a run to the platforms you use.
+- **What it still does not read, on purpose.** A second provider's date that
+  has already passed (reading those would call a model retired everywhere on
+  the strength of one platform's row), and any second date on a record whose
+  first provider gave no plain date. Both pass as they did before.
+- A date read this way is not put to the live check, which answers for the
+  record's first provider; the run says so on that line.
+- The bare `gpt-4o`, `gpt-4o-mini`, `gpt-4.1` and `gpt-4.1-mini` are now in
+  the dataset as OpenAI records in their own right. OpenAI's row prints only
+  the dated snapshots; its model page gives the bare id and its API returns
+  the same shutdown date for it.
+
 ## 1.2.0 (2026-12-06)
 
 - **A provider row that names several model ids is now an answer under each of

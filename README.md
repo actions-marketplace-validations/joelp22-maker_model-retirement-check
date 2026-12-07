@@ -19,7 +19,7 @@ each one up, and exits non-zero if anything is inside the window. Every row it
 prints carries the provider's own page and the sentence on it that states the
 date, so a red build can be checked by clicking once.
 
-`@v1` follows releases of version 1. Pin `@v1.2.0` if you would rather choose
+`@v1` follows releases of version 1. Pin `@v1.2.1` if you would rather choose
 when to move; [CHANGELOG.md](CHANGELOG.md) says what each release changed.
 
 A red build tells you when you next push. To be told when a date is published,
@@ -57,7 +57,7 @@ What a run printed on 2026-12-06 for a repo pinning five models in two files
 (`--check-url off`, so there are no live-confirmation lines):
 
 ```
-this run names itself to referencesource.org as: model-retirement-check/1.2.0 (+https://github.com/joelp22-maker/model-retirement-check)
+this run names itself to referencesource.org as: model-retirement-check/1.2.1 (+https://github.com/joelp22-maker/model-retirement-check)
 model-retirement-check — 1080 records, dataset last verified 2026-10-12
 scanned . for 1108 known model IDs
 
@@ -138,7 +138,7 @@ Two kinds of request, both to referencesource.org, and nothing else:
 Both carry this user agent:
 
 ```
-model-retirement-check/1.2.0 (+https://github.com/joelp22-maker/model-retirement-check; caller=3fa9)
+model-retirement-check/1.2.1 (+https://github.com/joelp22-maker/model-retirement-check; caller=3fa9)
 ```
 
 `caller` is there so we can tell five repositories using this from one

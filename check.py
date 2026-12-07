@@ -449,6 +449,82 @@ def row_ids(quote, model_id, replacement=""):
     return []
 
 
+FOLDED_WHY = ("this is the second provider's date on a record that holds two "
+              "providers' rows, and the live check answers for the first")
+
+
+def unfold(records, today):
+    """Give a second provider's coming date on a folded record a record of its
+    own.
+
+    When two providers publish a row for the same model id and neither prints
+    a version, the dataset files them as ONE record: the first provider's
+    values lead and the other's sit under `disagreements`, with the source and
+    the sentence. `gpt-4.1-mini` is the case that mattered: Microsoft's Azure
+    row (14 April 2027) leads and OpenAI's own (14 January 2027) is the
+    disagreement, so up to 1.2.0 a workflow calling OpenAI's API with
+    `gpt-4.1-mini` was told April and passed. A date is a date on one
+    platform; this reads the other one too.
+
+    ONLY A DATE STILL TO COME is read this way. Measured on the dataset of 7
+    Dec 2026: 178 second-provider dates on folded records, 123 of them already
+    past. Reading those would call `claude-opus-4-6` ALREADY RETIRED on the
+    strength of GitHub Copilot's row and turn red every build that pins it on
+    Anthropic's API; 21 ids would flip that way. A past date on a second
+    platform is still not read, as before, and the CHANGELOG says so. Nor is a
+    second date on a record whose first provider gave no plain date (11 ids):
+    that id passed before and still does.
+
+    The second record carries the second source's date, sentence and page.
+    Its provider is the one every other record from that page carries, or the
+    page's host when no other record cites it. It is marked `_folded`, and the
+    live check is not asked about it: that check answers for a record id, and
+    this id's answer is the first provider's.
+    """
+    by_source = {}
+    for r in records:
+        src, prov = r.get("source") or "", r.get("provider") or ""
+        if src and prov:
+            c = by_source.setdefault(src, {})
+            c[prov] = c.get(prov, 0) + 1
+    out = []
+    for r in records:
+        out.append(r)
+        lead = (str(r.get("shutdown_date") or "").strip(), r.get("source") or "")
+        # A lead record whose provider hedged ("Not sooner than ...") is left
+        # as it is: giving it another platform's date would be a new kind of
+        # alarm, where swapping one platform's date for an earlier one is not.
+        if read_date(lead[0], lead[1])[1] != DATED:
+            continue
+        for dis in r.get("disagreements") or []:
+            if dis.get("field") != "shutdown_date":
+                continue
+            for v in dis.get("versions") or []:
+                val, src = str(v.get("value") or "").strip(), v.get("source") or ""
+                if not val or not src or src == lead[1]:
+                    continue
+                d, status = read_date(val, src)
+                if status != DATED or d <= today:
+                    continue
+                provs = by_source.get(src) or {}
+                also = dict((a.get("field"), a.get("value"))
+                            for a in r.get("also_reported") or []
+                            if a.get("source") == src)
+                out.append({
+                    "model_id": r.get("model_id"),
+                    "provider": (max(provs, key=provs.get) if provs
+                                 else _host(src) or "?"),
+                    "shutdown_date": val,
+                    "replacement_model": also.get("replacement_model") or "",
+                    "id": r.get("id"),
+                    "url": r.get("url"),
+                    "source": src,
+                    "source_quote": v.get("source_quote") or "",
+                    "_folded": True,
+                })
+    return out
+
+
 def index_models(records, providers=None):
     """{model id or id-version: [record, ...]} — the names a repo might pin."""
     idx = {}
@@ -606,10 +682,11 @@ def main(argv=None):
             "error" if args.on_error == "fail" else "warning", msg))
         return 1 if args.on_error == "fail" else 0
 
-    records = data.get("records") or []
+    filed = data.get("records") or []
+    records = unfold(filed, today)
     idx = index_models(records, providers or None)
     print("model-retirement-check — {0} records, dataset last verified {1}".format(
-        len(records), data.get("last_verified") or "?"))
+        len(filed), data.get("last_verified") or "?"))
     # The dataset carries its own use-by date and every page of it shows a
     # banner once that has passed. A build log is a page too.
     stale = read_date(data.get("stale_after"))[0]
@@ -678,7 +755,9 @@ def main(argv=None):
                 key = id(rec)
                 if key in live:
                     continue
-                if gave_up:
+                if rec.get("_folded"):
+                    live[key] = (UNCHECKED, {"why": FOLDED_WHY})
+                elif gave_up:
                     live[key] = (UNCHECKED, {"why": gave_up})
                 elif asked >= MAX_CONFIRM:
                     live[key] = (UNCHECKED, {"why": "this run confirms the first "
