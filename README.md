@@ -19,8 +19,14 @@ each one up, and exits non-zero if anything is inside the window. Every row it
 prints carries the provider's own page and the sentence on it that states the
 date, so a red build can be checked by clicking once.
 
-`@v1` follows releases of version 1. Pin `@v1.1.0` if you would rather choose
+`@v1` follows releases of version 1. Pin `@v1.2.1` if you would rather choose
 when to move; [CHANGELOG.md](CHANGELOG.md) says what each release changed.
+
+A red build tells you when you next push. To be told when a date is published,
+moved or withdrawn whether or not anyone pushes, watch the releases of
+[ai-model-shutdown-alerts](https://github.com/joelp22-maker/ai-model-shutdown-alerts)
+(one a week, from GitHub, no sign-up) or subscribe to your provider's issue
+there.
 
 ## What it checks against
 
@@ -47,54 +53,56 @@ which is why each row links it and quotes it.
 
 ## Output
 
-What a run printed on 2026-11-16 for a repo pinning six models in two files:
+What a run printed on 2026-12-06 for a repo pinning five models in two files
+(`--check-url off`, so there are no live-confirmation lines):
 
 ```
-this run names itself to referencesource.org as: model-retirement-check/1.1.0 (+https://github.com/joelp22-maker/model-retirement-check)
-model-retirement-check — 1050 records, dataset last verified 2026-10-12
-note: this dataset says it is stale after 2026-11-11, and that has passed. Its dates were last re-read against the providers' pages on 2026-10-12; a date announced since may be missing.
-scanned . for 1066 known model IDs
+this run names itself to referencesource.org as: model-retirement-check/1.2.1 (+https://github.com/joelp22-maker/model-retirement-check)
+model-retirement-check — 1080 records, dataset last verified 2026-10-12
+scanned . for 1108 known model IDs
 
 ALREADY RETIRED (3):
-  claude-3-7-sonnet-20250219         2026-02-19  270 days ago  [Anthropic]
+  claude-3-7-sonnet-20250219         2026-02-19  290 days ago  [Anthropic]
       https://referencesource.org/ai-model-deprecation-and-retirement/claude-3-7-sonnet-20250219/
+      today's date for this id: https://referencesource.org/models/claude-3-7-sonnet-20250219/
       provider's page: https://platform.claude.com/docs/en/about-claude/model-deprecations.md
       it says: "| February 19, 2026 | `claude-3-7-sonnet-20250219` | `claude-sonnet-5-5` |"
-      live record: confirmed just now
-      pinned in: src/llm.py
-  gpt-4o-mini-transcribe             2026-10-15  32 days ago  [Microsoft Azure / Foundry]
-      https://referencesource.org/ai-model-deprecation-and-retirement/2025-03-20-gpt-4o-mini-transcribe/
-      provider's page: https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule
-      it says: "| gpt-4o-mini-transcribe | 2025-03-20 | GA | 2026-10-15 | — |"
-      live record: confirmed just now
-      also: 2027-02-26 — OpenAI
-      also: 2027-06-15 — Microsoft Azure / Foundry
-      pinned in: src/llm.py
-  llama-3.1-8b-instant               2026-08-16  92 days ago  [Groq]
-      https://referencesource.org/ai-model-deprecation-and-retirement/llama-3-1-8b-instant/
-      provider's page: https://console.groq.com/docs/deprecations.md
-      it says: "| llama-3.1-8b-instant | 08/16/26 | openai/gpt-oss-20b |"
-      live record: confirmed just now
-      pinned in: config/models.yaml
+      pinned in: src/agent.py
+  gemini-2.5-flash                   2026-10-20  47 days ago  [Google (Vertex AI)]
+      https://referencesource.org/ai-model-deprecation-and-retirement/gemini-2-5-flash/
+      today's date for this id: https://referencesource.org/models/gemini-2.5-flash/
+      provider's page: https://cloud.google.com/vertex-ai/generative-ai/docs/learn/model-versioning
+      it says: "gemini-2.5-flash | June 17, 2025 | October 20, 2026 | gemini-3.8-flash or gemini-3.5-flash-lite |"
+      pinned in: config/models.yml
+  o3-mini                            2026-10-23  44 days ago  [OpenAI]
+      https://referencesource.org/ai-model-deprecation-and-retirement/o3-mini-2025-01-31/
+      today's date for this id: https://referencesource.org/models/o3-mini/
+      provider's page: https://developers.openai.com/api/docs/deprecations.md
+      it says: "| October 23, 2026 | `o3-mini-2025-01-31` \| `o3-mini` | `gpt-5.6-sol` |"
+      also: 2026-11-19 — Microsoft Azure / Foundry
+      pinned in: config/models.yml
 
 RETIRING WITHIN 60 DAYS (1):
-  claude-sonnet-4-5                  2026-11-30  in 14 days  [Microsoft Azure / Foundry]
-      https://referencesource.org/ai-model-deprecation-and-retirement/claude-sonnet-4-5/
-      provider's page: https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule
-      it says: "| claude-sonnet-4-5 | 1 | GA | 2026-11-30 | claude-sonnet-5-5 |"
-      live record: confirmed just now
-      pinned in: config/models.yaml
+  gpt-5                              2026-12-11  in 5 days  [OpenAI]
+      https://referencesource.org/ai-model-deprecation-and-retirement/gpt-5-2025-08-07/
+      today's date for this id: https://referencesource.org/models/gpt-5/
+      provider's page: https://developers.openai.com/api/docs/deprecations.md
+      it says: "| **Dec 11, 2026** | `gpt-5`, `gpt-5-2025-08-07` | Deprecated | `gpt-6.2-sol` | Jun 11, 2026 |"
+      also: 2027-02-09 — Microsoft Azure / Foundry
+      pinned in: src/agent.py
 
 Dated, but further out than 60 days (1):
-  claude-haiku-4-5                   2027-02-22  [Microsoft Azure / Foundry]  confirmed live
-
-No plain shutdown date published (1) — the provider hedged or has not said:
-  claude-fable-5-2                   'Not sooner than November 9, 2027'  [Anthropic]
-
-5 of 5 deciding date(s) confirmed against the live record at https://referencesource.org/api/check
+  text-embedding-3-small             2028-02-09  [Microsoft Azure / Foundry]
 
 ::error::4 pinned model(s) retired or retiring within 60 days
 ```
+
+The `gpt-5` row is the reason 1.2.0 exists. OpenAI's table names the bare id
+and the dated id in one cell, and the dataset files that row under
+`gpt-5-2025-08-07`; before 1.2.0 the scan matched `gpt-5` only against
+Microsoft's Azure row, which says 2027, and the build passed. A record now
+answers under every id in its own cell of the provider's row. The replacement
+model is in a different cell, so it never inherits the date.
 
 That run was made from a laptop, so the name on its first line carries no
 `caller` value; on GitHub Actions it ends `; caller=3fa9)` or similar. See
@@ -130,7 +138,7 @@ Two kinds of request, both to referencesource.org, and nothing else:
 Both carry this user agent:
 
 ```
-model-retirement-check/1.1.0 (+https://github.com/joelp22-maker/model-retirement-check; caller=3fa9)
+model-retirement-check/1.2.1 (+https://github.com/joelp22-maker/model-retirement-check; caller=3fa9)
 ```
 
 `caller` is there so we can tell five repositories using this from one

@@ -72,6 +72,7 @@ import urllib.parse
 import urllib.request
 
 DATASET = "ai-model-deprecation-and-retirement"
+ORIGIN = "https://referencesource.org"
 DATA_URL = "https://referencesource.org/" + DATASET + "/data.json"
 CHECK_URL = "https://referencesource.org/api/check"
 REPO_URL = "https://github.com/joelp22-maker/model-retirement-check"
@@ -403,6 +404,127 @@ def _to_date(m, rx, order):
         return None
 
 
+def model_home(model_id):
+    """The one address that answers for an id, with today's date.
+
+    Served by a function, so the whole id goes in one path segment
+    percent-encoded -- which is what makes the slashes in
+    `meta-llama/Llama-3.3-70B-Instruct`, the colon in a Bedrock id and the `@`
+    in a Vertex id work.
+    """
+    return "{0}/models/{1}/".format(
+        ORIGIN, urllib.parse.quote(str(model_id or ""), safe=""))
+
+
+_CELL_SPLIT = re.compile(r"(?<!\\)\|")
+
+
+def row_ids(quote, model_id, replacement=""):
+    """The other ids the provider's own row names for *this* model.
+
+    OpenAI's deprecations table puts the bare id and the dated id in one cell:
+    `| **Dec 11, 2026** | `gpt-5`, `gpt-5-2025-08-07` | Deprecated | ... |`.
+    The dataset files that row under the dated id, so without this a workflow
+    pinning `gpt-5` -- the id almost everybody writes -- saw no OpenAI record
+    and passed five days before OpenAI switched it off.
+
+    Only ids in the *same cell* as this record's own id count: the replacement
+    model sits in its own column and is a different model with a different
+    fate. A quote that is prose rather than a table row gives nothing, because
+    there is no cell to bound the claim with.
+
+    The same rule, worded the same way, is in the registry behind
+    referencesource.org/models/ and in both model-pin-check packages; the
+    studio's gate is ops/model-row-ids-selftest.py.
+    """
+    q = quote or ""
+    if "|" not in q or not model_id:
+        return []
+    for cell in _CELL_SPLIT.split(q.strip().strip("|")):
+        ids = re.findall(r"`([^`]+)`", cell)
+        if model_id not in ids:
+            continue
+        rep = (replacement or "").strip()
+        return [i for i in dict.fromkeys(ids) if i != model_id and i != rep]
+    return []
+
+
+FOLDED_WHY = ("this is the second provider's date on a record that holds two "
+              "providers' rows, and the live check answers for the first")
+
+
+def unfold(records, today):
+    """Give a second provider's coming date on a folded record a record of its
+    own.
+
+    When two providers publish a row for the same model id and neither prints
+    a version, the dataset files them as ONE record: the first provider's
+    values lead and the other's sit under `disagreements`, with the source and
+    the sentence. `gpt-4.1-mini` is the case that mattered: Microsoft's Azure
+    row (14 April 2027) leads and OpenAI's own (14 January 2027) is the
+    disagreement, so up to 1.2.0 a workflow calling OpenAI's API with
+    `gpt-4.1-mini` was told April and passed. A date is a date on one
+    platform; this reads the other one too.
+
+    ONLY A DATE STILL TO COME is read this way. Measured on the dataset of 7
+    Dec 2026: 178 second-provider dates on folded records, 123 of them already
+    past. Reading those would call `claude-opus-4-6` ALREADY RETIRED on the
+    strength of GitHub Copilot's row and turn red every build that pins it on
+    Anthropic's API; 21 ids would flip that way. A past date on a second
+    platform is still not read, as before, and the CHANGELOG says so. Nor is a
+    second date on a record whose first provider gave no plain date (11 ids):
+    that id passed before and still does.
+
+    The second record carries the second source's date, sentence and page.
+    Its provider is the one every other record from that page carries, or the
+    page's host when no other record cites it. It is marked `_folded`, and the
+    live check is not asked about it: that check answers for a record id, and
+    this id's answer is the first provider's.
+    """
+    by_source = {}
+    for r in records:
+        src, prov = r.get("source") or "", r.get("provider") or ""
+        if src and prov:
+            c = by_source.setdefault(src, {})
+            c[prov] = c.get(prov, 0) + 1
+    out = []
+    for r in records:
+        out.append(r)
+        lead = (str(r.get("shutdown_date") or "").strip(), r.get("source") or "")
+        # A lead record whose provider hedged ("Not sooner than ...") is left
+        # as it is: giving it another platform's date would be a new kind of
+        # alarm, where swapping one platform's date for an earlier one is not.
+        if read_date(lead[0], lead[1])[1] != DATED:
+            continue
+        for dis in r.get("disagreements") or []:
+            if dis.get("field") != "shutdown_date":
+                continue
+            for v in dis.get("versions") or []:
+                val, src = str(v.get("value") or "").strip(), v.get("source") or ""
+                if not val or not src or src == lead[1]:
+                    continue
+                d, status = read_date(val, src)
+                if status != DATED or d <= today:
+                    continue
+                provs = by_source.get(src) or {}
+                also = dict((a.get("field"), a.get("value"))
+                            for a in r.get("also_reported") or []
+                            if a.get("source") == src)
+                out.append({
+                    "model_id": r.get("model_id"),
+                    "provider": (max(provs, key=provs.get) if provs
+                                 else _host(src) or "?"),
+                    "shutdown_date": val,
+                    "replacement_model": also.get("replacement_model") or "",
+                    "id": r.get("id"),
+                    "url": r.get("url"),
+                    "source": src,
+                    "source_quote": v.get("source_quote") or "",
+                    "_folded": True,
+                })
+    return out
+
+
 def index_models(records, providers=None):
     """{model id or id-version: [record, ...]} — the names a repo might pin."""
     idx = {}
@@ -418,6 +540,9 @@ def index_models(records, providers=None):
         if ver:
             keys.add("{0}-{1}".format(mid, ver))     # gpt-4o-2024-05-13
             keys.add("{0}:{1}".format(mid, ver))
+        # Every other id the provider's own row names for this same model.
+        keys.update(row_ids(rec.get("source_quote"), mid,
+                            rec.get("replacement_model")))
         for k in keys:
             idx.setdefault(k, []).append(rec)
     return idx
@@ -557,10 +682,11 @@ def main(argv=None):
             "error" if args.on_error == "fail" else "warning", msg))
         return 1 if args.on_error == "fail" else 0
 
-    records = data.get("records") or []
+    filed = data.get("records") or []
+    records = unfold(filed, today)
     idx = index_models(records, providers or None)
     print("model-retirement-check — {0} records, dataset last verified {1}".format(
-        len(records), data.get("last_verified") or "?"))
+        len(filed), data.get("last_verified") or "?"))
     # The dataset carries its own use-by date and every page of it shows a
     # banner once that has passed. A build log is a page too.
     stale = read_date(data.get("stale_after"))[0]
@@ -629,7 +755,9 @@ def main(argv=None):
                 key = id(rec)
                 if key in live:
                     continue
-                if gave_up:
+                if rec.get("_folded"):
+                    live[key] = (UNCHECKED, {"why": FOLDED_WHY})
+                elif gave_up:
                     live[key] = (UNCHECKED, {"why": gave_up})
                 elif asked >= MAX_CONFIRM:
                     live[key] = (UNCHECKED, {"why": "this run confirms the first "
@@ -682,6 +810,14 @@ def main(argv=None):
                 else "in {0} days".format(days),
                 rec.get("provider") or "?"))
             print("      {0}".format(rec.get("url") or ""))
+            # The one address that answers for the id this repo actually
+            # pinned, with the days left counted on the day it is read. The
+            # record page above is one provider's filing under its own id,
+            # which is not the id in the file when a provider's row names
+            # several -- so a reader following the link above alone could land
+            # on a page titled with an id they never wrote.
+            print("      today's date for this id: {0}".format(
+                model_home(name)))
             evidence(rec)
             if len(dated) > 1:
                 # Dedupe on the line we are about to print, not on the record.

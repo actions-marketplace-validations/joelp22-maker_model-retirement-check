@@ -840,6 +840,71 @@ class TestLiveConfirmation(unittest.TestCase):
             self.assertEqual(sorted(s["q"]), ["claim", "dataset", "field", "id"])
 
 
+class TestAProviderRowThatNamesSeveralIds(unittest.TestCase):
+    """OpenAI's row names the bare id and the dated id in one cell. We index
+    the record under the dated id, so until 1.2.0 a workflow pinning `gpt-5`
+    was told there was no OpenAI record and passed five days before the
+    shutdown. The cell is the boundary: the replacement model is in its own
+    column and must never inherit the deprecated model's date."""
+
+    ROW = ("| **Dec 11, 2026** | `gpt-5`, `gpt-5-2025-08-07` | Deprecated | "
+           "`gpt-6.2-sol` | Jun 11, 2026 |")
+
+    def test_the_bare_id_in_the_same_cell_is_claimed(self):
+        self.assertEqual(
+            check.row_ids(self.ROW, "gpt-5-2025-08-07", "gpt-6.2-sol"),
+            ["gpt-5"])
+
+    def test_the_replacement_is_never_claimed(self):
+        for rep in ("gpt-6.2-sol", "", "something else"):
+            self.assertNotIn(
+                "gpt-6.2-sol",
+                check.row_ids(self.ROW, "gpt-5-2025-08-07", rep))
+
+    def test_an_id_in_another_cell_is_never_claimed(self):
+        self.assertEqual(
+            check.row_ids("| Oct 1 | `ada` | Deprecated | `babbage-002` |",
+                          "ada", "babbage-002"), [])
+
+    def test_prose_claims_nothing(self):
+        self.assertEqual(
+            check.row_ids("* `gemini-2.0-flash` * June 1, 2026 * "
+                          "`gemini-3.6-flash`", "gemini-2.0-flash",
+                          "gemini-3.6-flash"), [])
+
+    def test_an_escaped_pipe_does_not_cut_the_cell(self):
+        self.assertEqual(
+            sorted(check.row_ids(
+                r"| Oct 23 | `gpt-4-0613` \| `gpt-4`, `gpt-4-completions` "
+                r"| `gpt-5.6-sol` |", "gpt-4-0613", "gpt-5.6-sol")),
+            ["gpt-4", "gpt-4-completions"])
+
+    def test_the_index_answers_the_bare_id_with_the_providers_row(self):
+        idx = check.index_models([{
+            "model_id": "gpt-5-2025-08-07", "provider": "OpenAI",
+            "shutdown_date": "Dec 11, 2026",
+            "replacement_model": "gpt-6.2-sol", "source_quote": self.ROW,
+        }])
+        self.assertIn("gpt-5", idx)
+        self.assertEqual(idx["gpt-5"][0]["shutdown_date"], "Dec 11, 2026")
+        self.assertNotIn("gpt-6.2-sol", idx)
+
+    def test_a_bare_id_already_held_keeps_both_dates(self):
+        """Azure files `gpt-5` under that name with a 2027 date. The bare id
+        has to carry both, and the run decides on the nearest."""
+        idx = check.index_models([
+            {"model_id": "gpt-5", "provider": "Microsoft Azure / Foundry",
+             "shutdown_date": "2027-02-09",
+             "source_quote": "| gpt-5 | 2025-08-07 | GA | 2027-02-09 | — |"},
+            {"model_id": "gpt-5-2025-08-07", "provider": "OpenAI",
+             "shutdown_date": "Dec 11, 2026",
+             "replacement_model": "gpt-6.2-sol", "source_quote": self.ROW},
+        ])
+        self.assertEqual(len(idx["gpt-5"]), 2)
+        self.assertEqual({r["provider"] for r in idx["gpt-5"]},
+                         {"Microsoft Azure / Foundry", "OpenAI"})
+
+
 class TestTheSuiteCannotReachTheInternet(unittest.TestCase):
     def test_a_real_address_is_refused_loudly(self):
         with self.assertRaises(AssertionError):
@@ -857,6 +922,97 @@ class TestTheSuiteCannotReachTheInternet(unittest.TestCase):
                                 "--models", "old-model"])
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+class TestFoldedRecord(unittest.TestCase):
+    """Two providers, one record: the second provider's coming date is read.
+
+    The dataset files Azure's and OpenAI's rows for `gpt-4.1-mini` as one
+    record, Azure's leading and OpenAI's under `disagreements`. Up to 1.2.0
+    only the lead was read, so a workflow on OpenAI's API was told 14 April
+    2027 and passed five weeks before OpenAI's own 14 January.
+    """
+
+    AZ = "https://learn.microsoft.com/schedule"
+    OA = "https://developers.openai.com/api/docs/deprecations.md"
+
+    def folded(self, lead_date="2027-04-14", other_date="Jan 14, 2027"):
+        row = "| **Jan 14, 2027** | GPT-4.1 mini (`gpt-4.1-mini-2025-04-14`) | Deprecated | `gpt-6-luna` | Oct 14, 2026 |"
+        return [
+            {"provider": "OpenAI", "model_id": "gpt-4.1-mini-2025-04-14",
+             "shutdown_date": "Jan 14, 2027", "id": "gpt-4-1-mini-2025-04-14",
+             "source": self.OA, "source_quote": row},
+            {"provider": "Microsoft Azure / Foundry", "model_id": "gpt-4.1-mini",
+             "shutdown_date": lead_date, "id": "gpt-4-1-mini",
+             "url": "https://referencesource.org/x/gpt-4-1-mini/",
+             "source": self.AZ, "source_quote": "| gpt-4.1-mini | 2027-04-14 |",
+             "also_reported": [{"field": "replacement_model", "value": "gpt-6-luna",
+                                "source": self.OA}],
+             "disagreements": [{"field": "shutdown_date", "versions": [
+                 {"value": lead_date, "source": self.AZ, "source_quote": "az"},
+                 {"value": other_date, "source": self.OA, "source_quote": row}]}]},
+        ]
+
+    def run_main(self, records, *extra):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "data.json")
+            with open(path, "w") as fh:
+                json.dump({"records": records}, fh)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = check.main(["--data-url", "file://" + path, "--today",
+                                 "2026-12-07", "--check-url", "off",
+                                 "--models", "gpt-4.1-mini"] + list(extra))
+            return rc, out.getvalue()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_second_providers_earlier_date_decides(self):
+        rc, out = self.run_main(self.folded(), "--days", "60")
+        self.assertEqual(rc, 1)
+        self.assertIn("2027-01-14  in 38 days  [OpenAI]", out)
+        self.assertIn("also: 2027-04-14 — Microsoft Azure / Foundry", out)
+        self.assertIn("GPT-4.1 mini (`gpt-4.1-mini-2025-04-14`)", out)
+        # The count printed is the dataset's, not the unfolded list's.
+        self.assertIn("2 records", out)
+
+    def test_provider_filter_still_limits(self):
+        rc, out = self.run_main(self.folded(), "--days", "60",
+                                "--provider", "azure")
+        self.assertEqual(rc, 0)
+        self.assertNotIn("[OpenAI]", out)
+
+    def test_a_past_second_date_is_not_read(self):
+        recs = self.folded(other_date="Sep 1, 2026")
+        got = check.unfold(recs, datetime.date(2026, 12, 7))
+        self.assertEqual(len(got), len(recs))
+
+    def test_a_hedged_lead_is_left_alone(self):
+        recs = self.folded(lead_date="Not sooner than February 5, 2027")
+        got = check.unfold(recs, datetime.date(2026, 12, 7))
+        self.assertEqual(len(got), len(recs))
+
+    def test_folded_date_is_not_put_to_the_live_check(self):
+        got = check.unfold(self.folded(), datetime.date(2026, 12, 7))
+        extra = [r for r in got if r.get("_folded")]
+        self.assertEqual(len(extra), 1)
+        self.assertEqual(extra[0]["provider"], "OpenAI")
+        self.assertEqual(extra[0]["replacement_model"], "gpt-6-luna")
+        with mock.patch.object(check, "confirm_live") as asked:
+            d = tempfile.mkdtemp()
+            try:
+                path = os.path.join(d, "data.json")
+                with open(path, "w") as fh:
+                    json.dump({"records": self.folded()}, fh)
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    check.main(["--data-url", "file://" + path, "--today",
+                                "2026-12-07", "--models", "gpt-4.1-mini",
+                                "--check-url", "http://127.0.0.1:9/api/check"])
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
+            asked.assert_not_called()
+            self.assertIn("second provider's date", out.getvalue())
 
 
 if __name__ == "__main__":
