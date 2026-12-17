@@ -1,5 +1,46 @@
 # Changes
 
+## 1.3.0 (2026-12-17)
+
+- **It now reads the files an AI agent is told to follow.** `SKILL.md`,
+  `AGENTS.md`, `AGENT.md`, `CLAUDE.md`, `GEMINI.md`, Cursor `.mdc` rules,
+  `.cursorrules`, `.clinerules`, `.windsurfrules` and
+  `copilot-instructions.md` are in the default scan, and the scan now walks
+  the dot directories those files live in (`.claude/`, `.agents/`, `.cursor/`,
+  `.gemini/`, `.codex/`, `.opencode/`, `.windsurf/`, `.kilocode/`, `.roo/`),
+  which it never did before — so up to 1.2.1 even `--glob "**/*.md"` found
+  nothing inside `.claude/skills/`. A model ID written in one of these is the
+  model a coding agent will use. On 17 December 2026 GitHub's code search
+  found one retired Claude ID in 2,214 `SKILL.md` files, 665 `CLAUDE.md`, 392
+  `AGENTS.md`, 74 Cursor rule files and 51 `copilot-instructions.md`.
+- **For those files the run prints the line itself**, with its number, under
+  the file it was found in. An ID in an instruction file is sometimes an
+  example, a provider's own output, or the "before" half of a migration note,
+  so the maintainer should see the line and judge. Ordinary source files are
+  unchanged: the file name only.
+- **A model ID at the end of a sentence is now a pin.** `use gpt-4-turbo.`
+  was missed by every earlier release, because a following `.` was read as the
+  start of a longer identifier. A dot blocks a match only where an identifier
+  character follows it, so `gpt-4o.json` and `openai.gpt-4o` are still not
+  pins. This matters most in prose, which is what the new files are.
+- **A shutdown published for named regions says so.** AWS Bedrock's legacy
+  table files some shutdowns against particular regions. Up to 1.2.1 one of
+  those printed as a plain retirement:
+  `anthropic.claude-3-5-sonnet-20241022-v2:0` came back as ALREADY RETIRED on
+  the strength of a row covering ap-northeast-2, ap-south-1 and
+  ap-southeast-1, telling a reader in us-east-1 that a model they can still
+  call is gone. The row now prints `[AWS Bedrock, 3 named regions]` with the
+  regions named above the quoted sentence.
+- **New input `regions:`** — the regions you deploy in. With it set, a date
+  published for regions you did not name decides nothing: those rows are
+  listed under "Published for other regions only" instead of failing the
+  build. Without it every region-scoped date still counts, because a run that
+  is not told which regions you use cannot know.
+- A ready-made skill for maintainers is in `skill/model-retirement-check/`:
+  drop it into `.claude/skills/` or `.agents/skills/` and an agent can read
+  one ID's dates with `curl -s
+  https://referencesource.org/models/<model-id>.json`.
+
 ## 1.2.1 (2026-12-07)
 
 - **If your workflow calls OpenAI's own API with `gpt-4o-mini`, `gpt-4.1` or

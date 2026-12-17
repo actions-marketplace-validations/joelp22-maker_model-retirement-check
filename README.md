@@ -19,7 +19,27 @@ each one up, and exits non-zero if anything is inside the window. Every row it
 prints carries the provider's own page and the sentence on it that states the
 date, so a red build can be checked by clicking once.
 
-`@v1` follows releases of version 1. Pin `@v1.2.1` if you would rather choose
+Source and configuration files, **and the files an AI agent is told to
+follow**: `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, Cursor `.mdc`
+rules, `.cursorrules`, `copilot-instructions.md`, including the ones inside
+`.claude/`, `.agents/` and `.cursor/`. A model ID written there is the model a
+coding agent will use. For those files the run prints the line itself, with its
+number, because an ID in an instruction file is sometimes an example rather
+than a pin and the maintainer is the one who can tell.
+
+**One ID, without the Action**, from a script or from an agent's own skill:
+
+```
+curl -s https://referencesource.org/models/gpt-4-turbo.json
+```
+
+No key. The `answer` field is one sentence; each entry in `records` is one
+platform's `shutdown` date with the provider's page and the sentence it was
+read from. A ready-made skill wrapping that call is in
+[skill/model-retirement-check/](skill/model-retirement-check/SKILL.md) — drop
+it into `.claude/skills/` or `.agents/skills/`.
+
+`@v1` follows releases of version 1. Pin `@v1.3.0` if you would rather choose
 when to move; [CHANGELOG.md](CHANGELOG.md) says what each release changed.
 
 A red build tells you when you next push. To be told when a date is published,
