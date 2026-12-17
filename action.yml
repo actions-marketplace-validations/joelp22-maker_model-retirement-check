@@ -1,7 +1,7 @@
 name: 'Model retirement check'
 # One line, under 125 characters: the Marketplace listing prints this under
 # the name and the release page warns on anything longer.
-description: "Fail the build when a pinned AI model is retired or retires within N days. Dates quoted from each provider's own page."
+description: "Fail the build when a retired AI model is pinned in code, config or an agent file (SKILL.md, CLAUDE.md, AGENTS.md)."
 author: 'referencesource.org'
 
 branding:
@@ -40,6 +40,16 @@ inputs:
       ID is often served by several operators on different schedules; without
       this the check uses the soonest date any of them published, which is the
       safe reading but not always yours.
+    required: false
+    default: ''
+  regions:
+    description: >-
+      Comma separated cloud regions you deploy in, e.g. "us-east-1,eu-west-1".
+      AWS Bedrock files some shutdowns against named regions only; with this
+      set, such a date is read for your regions alone and the rest are listed
+      under their own heading instead of failing the build. Without it every
+      region-scoped date counts, printed with its regions, because a run that
+      is not told cannot know.
     required: false
     default: ''
   data-url:
@@ -82,6 +92,7 @@ runs:
         --path "${{ inputs.path }}"
         --glob "${{ inputs.glob }}"
         --provider "${{ inputs.provider }}"
+        --regions "${{ inputs.regions }}"
         --data-url "${{ inputs.data-url }}"
         --on-error "${{ inputs.on-error }}"
         --check-url "${{ inputs.check-url }}"

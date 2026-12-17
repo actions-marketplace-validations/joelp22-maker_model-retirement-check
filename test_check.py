@@ -1015,5 +1015,115 @@ class TestFoldedRecord(unittest.TestCase):
             self.assertIn("second provider's date", out.getvalue())
 
 
+# ---------------------------------------------------------------------------
+# 1.3.0: the files an AI agent is told to follow.
+# ---------------------------------------------------------------------------
+
+
+class TestAgentInstructionFiles(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def write(self, rel, text):
+        path = os.path.join(self.dir, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write(text)
+
+    def test_a_skill_file_inside_a_dot_directory_is_scanned(self):
+        # The whole point: `.claude` was skipped as a dot directory, so no
+        # release before 1.3.0 could see a skill file even when asked to.
+        self.write(os.path.join(".claude", "skills", "a", "SKILL.md"),
+                   'model: "gpt-4o"\n')
+        hits = check.scan_repo(self.dir, check.DEFAULT_GLOBS, {"gpt-4o"})
+        self.assertEqual(hits, {"gpt-4o": [
+            os.path.join(".claude", "skills", "a", "SKILL.md")]})
+
+    def test_the_other_instruction_shapes_are_scanned(self):
+        self.write("CLAUDE.md", "Use gpt-4o here.\n")
+        self.write("AGENTS.md", "Summariser: gpt-4o\n")
+        self.write(os.path.join(".cursor", "rules", "m.mdc"), "gpt-4o\n")
+        self.write(".cursorrules", "gpt-4o\n")
+        self.write(os.path.join(".github", "copilot-instructions.md"),
+                   "gpt-4o\n")
+        hits = check.scan_repo(self.dir, check.DEFAULT_GLOBS, {"gpt-4o"})
+        self.assertEqual(len(hits["gpt-4o"]), 5, hits)
+
+    def test_a_readme_is_still_not_scanned(self):
+        # Prose about model names is not a pin, which is why the instruction
+        # files are named one by one instead of adding `**/*.md`.
+        self.write("README.md", "We used to use gpt-4o.\n")
+        self.assertEqual(check.scan_repo(self.dir, check.DEFAULT_GLOBS,
+                                         {"gpt-4o"}), {})
+
+    def test_the_line_is_captured_for_an_instruction_file_only(self):
+        self.write(os.path.join(".claude", "skills", "a", "SKILL.md"),
+                   "# A\n\nConfigure: gpt-4o\n")
+        self.write(os.path.join("src", "app.py"), 'M = "gpt-4o"\n')
+        lines = {}
+        check.scan_repo(self.dir, check.DEFAULT_GLOBS, {"gpt-4o"},
+                        lines_out=lines)
+        self.assertEqual([(n, t) for _rel, n, t in lines["gpt-4o"]],
+                         [(3, "Configure: gpt-4o")])
+
+    def test_an_id_at_the_end_of_a_sentence_is_a_pin(self):
+        self.write("AGENTS.md", "Summarising agent: use gpt-4-turbo.\n")
+        hits = check.scan_repo(self.dir, check.DEFAULT_GLOBS, {"gpt-4-turbo"})
+        self.assertEqual(sorted(hits), ["gpt-4-turbo"])
+
+    def test_a_dot_before_an_identifier_character_still_blocks(self):
+        m = check.pin_matcher({"gpt-4o"})
+        self.assertFalse(m.search('require("gpt-4o.json")'))
+        self.assertFalse(m.search("openai.gpt-4o-mini"))
+        self.assertTrue(m.search("Use gpt-4o."))
+        self.assertTrue(m.search('model: "gpt-4o"'))
+
+
+class TestRegionScopedShutdowns(unittest.TestCase):
+    """A Bedrock row covering three regions is not a retirement everywhere."""
+
+    REC = {"id": "r", "model_id": "mdl-v1:0", "provider": "AWS Bedrock",
+           "shutdown_date": "2026-11-13",
+           "regions": "ap-northeast-2, ap-south-1, ap-southeast-1",
+           "url": "https://example.invalid/r/",
+           "source": "https://example.invalid/legacy",
+           "source_quote": "mdl-v1:0 | ap-northeast-2 | November 13, 2026"}
+
+    def run_main(self, extra):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "data.json")
+            with open(path, "w") as fh:
+                json.dump({"records": [self.REC]}, fh)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = check.main(["--data-url", "file://" + path, "--today",
+                                   "2026-12-17", "--models", "mdl-v1:0",
+                                   "--check-url", "off"] + extra)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        return code, out.getvalue()
+
+    def test_the_regions_are_named_in_the_row(self):
+        code, out = self.run_main([])
+        self.assertEqual(code, 1)
+        self.assertIn("AWS Bedrock, 3 named regions", out)
+        self.assertIn("ap-northeast-2", out)
+
+    def test_a_region_you_do_not_use_decides_nothing(self):
+        code, out = self.run_main(["--regions", "us-east-1"])
+        self.assertIn("Published for other regions only", out)
+        head = out.split("Published for other regions only")[0]
+        self.assertNotIn("ALREADY RETIRED", head)
+        self.assertEqual(code, 0)
+
+    def test_a_region_you_do_use_still_fails_the_build(self):
+        code, out = self.run_main(["--regions", "us-east-1,ap-south-1"])
+        self.assertIn("ALREADY RETIRED", out)
+        self.assertEqual(code, 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

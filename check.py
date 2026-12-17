@@ -149,6 +149,27 @@ def user_agent(caller_id="auto", env=None):
 
 UA = user_agent()
 
+# The files an AI agent is told to follow. A model ID written here is read by
+# a coding agent as the model to use, so it is a pin in everything but file
+# extension — and until 1.3.0 this check could not see one. Named one by one
+# rather than as `**/*.md`, because prose in a README mentions model names
+# constantly and none of those are pins. Counts of files carrying one retired
+# Claude ID on 17 December 2026, from GitHub's code search: SKILL.md 2,214,
+# CLAUDE.md 665, AGENTS.md 392, Cursor `.mdc` rules 74,
+# copilot-instructions.md 51, .cursorrules 41.
+INSTRUCTION_GLOBS = [
+    "**/SKILL.md", "**/AGENTS.md", "**/AGENT.md", "**/CLAUDE.md",
+    "**/GEMINI.md", "**/*.mdc", "**/.cursorrules", "**/.clinerules",
+    "**/.windsurfrules", "**/copilot-instructions.md",
+]
+# A dot directory is skipped by default (it is somebody's cache or tooling),
+# but the skills and rules an agent reads live in exactly such a directory:
+# `.claude/skills/<name>/SKILL.md`, `.agents/skills/`, `.cursor/rules/*.mdc`.
+# Skipping them is why 1.2.1 found nothing even when handed `--glob "**/*.md"`.
+DOT_DIRS_READ = {
+    ".github", ".claude", ".agents", ".cursor", ".gemini", ".codex",
+    ".opencode", ".windsurf", ".clinerules", ".kilocode", ".roo",
+}
 # Files a model ID is normally pinned in. Deliberately not "everything": prose
 # in a README mentions model names constantly and none of those are pins.
 DEFAULT_GLOBS = [
@@ -156,7 +177,7 @@ DEFAULT_GLOBS = [
     "**/*.rb", "**/*.rs", "**/*.java", "**/*.cs", "**/*.php",
     "**/*.json", "**/*.yaml", "**/*.yml", "**/*.toml", "**/*.ini",
     "**/*.env", "**/.env.example",
-]
+] + INSTRUCTION_GLOBS
 SKIP_DIRS = {
     ".git", "node_modules", "vendor", "venv", ".venv", "dist", "build",
     "target", "__pycache__", ".mypy_cache", ".pytest_cache", ".next",
@@ -562,12 +583,21 @@ def pin_matcher(names):
     deleting the trailing lookahead fails one. Keep the ordering (it costs
     nothing and makes a first-match engine behave the obvious way) but do not
     weaken the lookarounds believing the sort is holding the line.
+
+    One exception to the trailing class, added in 1.3.0 for the agent
+    instruction files: a full stop at the end of a sentence. `use gpt-4-turbo.`
+    is a pin and every release up to 1.2.1 missed it, because a following `.`
+    was read as the start of a longer identifier. A dot now blocks a match only
+    where an identifier character follows it, so `gpt-4o.json` and
+    `openai.gpt-4o` are still not pins while the sentence is. Prose is where
+    this matters, but the rule is the same everywhere: no file format holds a
+    model id ending in a dot.
     """
     if not names:
         return None
     alt = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
     return re.compile(r"(?<![A-Za-z0-9._:\-])(?:" + alt +
-                      r")(?![A-Za-z0-9._:\-])")
+                      r")(?![A-Za-z0-9_:\-])(?!\.[A-Za-z0-9_:\-])")
 
 
 def find_pins(text, matcher):
@@ -607,14 +637,62 @@ def _glob_hit(rel, fn, g):
     return fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(fn, g)
 
 
-def scan_repo(root, globs, names):
-    """{model name: [file, ...]} for every name pinned somewhere under root."""
+def regions_of(rec):
+    """The regions a record's date is published for, as the record wrote them.
+
+    Empty for every record that is not region-scoped, which is most of them:
+    only AWS Bedrock's legacy table files a shutdown against named regions.
+    """
+    return str(rec.get("regions") or "").strip()
+
+
+def region_list(rec):
+    return [r.strip().lower() for r in re.split(r"[,;]", regions_of(rec))
+            if r.strip()]
+
+
+def provider_label(rec):
+    """`AWS Bedrock` or `AWS Bedrock, 3 named regions` — the column header."""
+    p = rec.get("provider") or "?"
+    n = len(region_list(rec))
+    return "{0}, {1} named region{2}".format(p, n, "" if n == 1 else "s") if n else p
+
+
+def is_instruction_file(rel, fn):
+    """Is this one of the files an AI agent is told to follow?
+
+    A model ID in one of these is not always a pin: it can be an example, the
+    "before" half of a migration note, or output a tool printed. So the run
+    prints the line itself for these files and lets the maintainer judge.
+    """
+    return any(_glob_hit(rel, fn, g) for g in INSTRUCTION_GLOBS)
+
+
+def instruction_lines(text, name, limit=3):
+    """The lines of an instruction file where `name` is written, as (no, text)."""
+    matcher = pin_matcher({name})
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if matcher.search(line):
+            out.append((n, line.strip()))
+            if len(out) >= limit:
+                break
+    return out
+
+
+def scan_repo(root, globs, names, lines_out=None):
+    """{model name: [file, ...]} for every name pinned somewhere under root.
+
+    `lines_out`, when given, is filled with
+    {model name: [(file, line number, the line), ...]} for the agent
+    instruction files only, so the run can print what the file actually says.
+    """
     matcher = pin_matcher(names)
     hits = {}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames
                        if d not in SKIP_DIRS
-                       and (not d.startswith(".") or d == ".github")]
+                       and (not d.startswith(".") or d in DOT_DIRS_READ)]
         for fn in filenames:
             path = os.path.join(dirpath, fn)
             rel = os.path.relpath(path, root)
@@ -627,8 +705,13 @@ def scan_repo(root, globs, names):
                     text = fh.read()
             except OSError:
                 continue
-            for name in find_pins(text, matcher):
+            found = find_pins(text, matcher)
+            for name in found:
                 hits.setdefault(name, []).append(rel)
+            if lines_out is not None and found and is_instruction_file(rel, fn):
+                for name in found:
+                    for n, line in instruction_lines(text, name):
+                        lines_out.setdefault(name, []).append((rel, n, line))
     return hits
 
 
@@ -643,6 +726,10 @@ def main(argv=None):
                     help="comma separated globs to scan instead of the defaults")
     ap.add_argument("--provider", default="",
                     help="comma separated provider substrings to limit dates to")
+    ap.add_argument("--regions", default="",
+                    help="comma separated cloud regions you deploy in; a date "
+                         "published for named regions only is then read for "
+                         "yours alone")
     ap.add_argument("--data-url", default=DATA_URL)
     ap.add_argument("--on-error", choices=["warn", "fail"], default="warn",
                     help="what to do when the dataset cannot be fetched")
@@ -657,6 +744,8 @@ def main(argv=None):
 
     today = read_date(args.today)[0] or datetime.date.today()
     providers = [p.strip() for p in args.provider.split(",") if p.strip()]
+    my_regions = set(r.strip().lower() for r in args.regions.split(",")
+                     if r.strip())
     caller_id = "off" if args.caller_id.strip().lower() in (
         "off", "none", "false", "no", "0") else "auto"
     ua = user_agent(caller_id)
@@ -697,13 +786,14 @@ def main(argv=None):
               "pages on {1}; a date announced since may be missing.".format(
                   stale.isoformat(), data.get("last_verified") or "?"))
 
+    said_in = {}
     if args.models.strip():
         wanted = [m.strip() for m in re.split(r"[,\n]", args.models) if m.strip()]
         hits = dict((m, ["(--models input)"]) for m in wanted)
     else:
         globs = ([g.strip() for g in args.glob.split(",") if g.strip()]
                  or DEFAULT_GLOBS)
-        hits = scan_repo(args.path, globs, set(idx))
+        hits = scan_repo(args.path, globs, set(idx), lines_out=said_in)
         print("scanned {0} for {1} known model IDs".format(args.path, len(idx)))
 
     if not hits:
@@ -711,6 +801,7 @@ def main(argv=None):
         return 0
 
     retired, soon, later, undated, unreadable, unknown = [], [], [], [], [], []
+    elsewhere = []
     for name in sorted(hits):
         recs = idx.get(name)
         if not recs:
@@ -718,6 +809,15 @@ def main(argv=None):
             continue
         dated = []
         for rec in recs:
+            # A date published for named regions only, when the run has been
+            # told which regions this repository deploys in, decides nothing
+            # for the others. Without `--regions` every such date still counts
+            # and is printed with its regions, because a run that is not told
+            # cannot know.
+            if my_regions and region_list(rec) and not (
+                    set(region_list(rec)) & my_regions):
+                elsewhere.append((name, rec))
+                continue
             d, status = read_date(rec.get("shutdown_date"), rec.get("source"))
             if status == DATED:
                 dated.append((d, rec))
@@ -808,8 +908,17 @@ def main(argv=None):
                 name, d.isoformat(),
                 "{0} days ago".format(-days) if days < 0
                 else "in {0} days".format(days),
-                rec.get("provider") or "?"))
+                provider_label(rec)))
             print("      {0}".format(rec.get("url") or ""))
+            # A shutdown that applies to named regions only is not a shutdown
+            # everywhere, and until 1.3.0 this run printed one as though it
+            # were: a Bedrock row covering three Asia-Pacific regions put
+            # `anthropic.claude-3-5-sonnet-20241022-v2:0` under ALREADY
+            # RETIRED for a reader in us-east-1, where it still answers.
+            if regions_of(rec):
+                print("      regions: this date is published for {0} only — "
+                      "other regions are not covered by the sentence "
+                      "below".format(regions_of(rec)))
             # The one address that answers for the id this repo actually
             # pinned, with the days left counted on the day it is read. The
             # record page above is one provider's filing under its own id,
@@ -834,6 +943,11 @@ def main(argv=None):
                         print("      also: {0} — {1}".format(
                             dd.isoformat(), line[1]))
             print("      pinned in: {0}".format(", ".join(sorted(set(files))[:6])))
+            # For a file an agent is told to follow, the line itself, because
+            # the ID there can be an example or the "before" half of a
+            # migration note rather than the model the agent is to use.
+            for rel, n, line in sorted(set(said_in.get(name, [])))[:3]:
+                print("      {0}:{1}: {2}".format(rel, n, one_line(line)[:120]))
 
     if retired:
         print("\nALREADY RETIRED ({0}):".format(len(retired)))
@@ -846,8 +960,16 @@ def main(argv=None):
             args.days, len(later)))
         for name, (d, rec), _dated, _f in later:
             print("  {0:<34} {1}  [{2}]{3}".format(
-                name, d.isoformat(), rec.get("provider") or "?",
+                name, d.isoformat(), provider_label(rec),
                 "  confirmed live" if status_of(rec)[0] == CONFIRMED else ""))
+    if elsewhere:
+        print("\nPublished for other regions only ({0}) — not read, because "
+              "`regions:` names where you deploy:".format(len(elsewhere)))
+        for name, rec in elsewhere:
+            print("  {0:<34} {1}  in {2}  [{3}]".format(
+                name, rec.get("shutdown_date") or "?", regions_of(rec),
+                rec.get("provider") or "?"))
+            print("      {0}".format(rec.get("url") or ""))
     if changed:
         # Not a retirement and not a pass: two of our own answers disagree.
         # The download said one thing and the live record says another, which
